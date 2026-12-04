@@ -214,5 +214,17 @@ echo "session id: 0123abcd-0000-0000-0000-000000000000"
         self.assertEqual(events[0]["role"], "code")
 
 
+class ShellScriptStyleTests(unittest.TestCase):
+    def test_variable_right_before_chinese_text_uses_braces(self):
+        """$var 后面紧跟中文时，bash 会把中文字节当成变量名的一部分，要写成 ${var}。"""
+        import re
+        root = SCRIPT.parent.parent
+        scripts = [*root.glob("bin/*"), root / "setup.sh", root / "pet" / "build.sh", *root.glob("publish.sh")]
+        bad = [f"{p.name}:{i}" for p in scripts if p.is_file()
+               for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+               if re.search(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", line)]
+        self.assertEqual(bad, [])
+
+
 if __name__ == "__main__":
     unittest.main()
