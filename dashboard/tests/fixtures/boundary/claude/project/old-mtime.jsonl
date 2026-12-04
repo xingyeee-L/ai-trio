@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"2026-12-02T22:00:00.000Z","message":{"id":"msg-old-mtime","model":"claude-opus","stop_reason":"end_turn","usage":{"input_tokens":500,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}

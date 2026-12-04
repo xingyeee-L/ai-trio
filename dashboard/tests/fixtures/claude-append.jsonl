@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"2026-12-03T00:20:45.000Z","message":{"id":"msg-appended","model":"中文模型","stop_reason":"tool_use","usage":{"input_tokens":3,"cache_creation_input_tokens":2,"cache_read_input_tokens":6,"output_tokens":4}}}

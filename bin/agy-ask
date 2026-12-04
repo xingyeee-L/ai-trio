@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# agy-ask：让 Claude 调用 Gemini（Antigravity CLI）当顾问。只读，不改任何文件。
+# 用法：
+#   agy-ask <目录> "任务"          独立出一份方案（大方案、架构、规划）
+#   agy-ask --copy <目录> "任务"   当文案和交互顾问，改界面文字、脚本、文案
+# 可选环境变量：AGY_ASK_MODEL（指定模型）、AGY_ASK_TIMEOUT（默认 15m）
+set -euo pipefail
+
+usage() { echo '用法：agy-ask [--copy] <目录> "任务"' >&2; exit 2; }
+
+role="plan"
+if [[ "${1:-}" == "--copy" ]]; then role="copy"; shift; fi
+[[ $# -eq 2 ]] || usage
+dir="$1"; task="$2"
+[[ -d "$dir" ]] || { echo "目录不存在：$dir" >&2; exit 1; }
+command -v agy >/dev/null || { echo "没找到 agy，请先运行 setup.sh 安装 Antigravity CLI" >&2; exit 1; }
+
+if [[ "$role" == "plan" ]]; then
+  rules='你是一位独立顾问，要独立给出一份完整方案。
+规则：
+- 方案按这个顺序写：结论（一句话）→ 推荐做法 → 关键取舍和风险 → 你没把握、需要核实的地方。
+- 凡是推测、没有在文件里亲眼看到的，在那一句前面标“推测：”；说到代码或文件里的事实时写上文件名和位置，方便核实。'
+else
+  rules='你是一位文案和交互顾问，负责把文字改得像人话、让使用者一看就懂。
+规则：
+- 对每一处修改，用“原文 → 改后 → 理由（一句话）”的格式列出；原文已经清楚的直接说不用改，不为改而改。
+- 不要编造产品没有的功能，不要替产品做承诺；拿不准功能实际怎么用的，标“需要核实”。
+- 少即是多：能删的说明文字就建议删掉。'
+fi
+
+# 终端里能用的命令：提示里写的和下面沙箱放行的都从这一份来
+cmds_text='单条 ls、cat、grep、head、tail、wc、tree、pwd、git status、git log、git diff、git show、git ls-files（git 命令不带参数）'
+# 两种角色共用的规则
+rules="${rules}
+- 只读：可以查看这个目录里的文件，但绝对不要创建、修改或删除任何文件，也不要运行会改变东西的命令。
+- 查看文件和目录优先用你自带的读文件、列目录、搜索工具。确实要用终端时，只能用${cmds_text}；不要用 find，不要用管道、重定向、&& 或 ;，否则会被拦下。
+- 直接把完整答案写在回复里：不要写 implementation_plan 之类的计划文件，不要停下来等批准或提问。
+- 自己动手查，不要派子代理或后台任务；查完再回答，回复里只放最终结论。
+- 用中文，简洁，不要客套。"
+
+prompt="${rules}
+
+任务：
+${task}"
+
+log_dir="$HOME/ai-workflow/logs"
+mkdir -p "$log_dir" && chmod 700 "$log_dir"
+# 日志名带上 run_id，同一秒派两次活也不会写进同一个文件
+run_id="$(date +%Y%m%d%H%M%S)-$$"
+log="$log_dir/agy-${run_id}.md"
+# 完整输出里可能有代码和隐私，只让自己能读
+(umask 077; : > "$log")
+
+# 沙箱里只放行查看类命令，否则 Gemini 一查看文件就被拦下、交白卷。
+# find（-delete/-exec）和带参数的 git（--output）能写文件，所以不放行带参数的写法。
+readonly_cmds="$(python3 -c '
+import json
+view = ["ls","cat","grep","head","tail","wc","tree"]
+plain = view + ["pwd","git status","git log","git diff","git show","git ls-files"]
+print(json.dumps({"permissions":{"allow":[f"command({c})" for c in plain]+[f"command({c} *)" for c in view]}}))
+')"
+args=(-p "$prompt" --mode plan --sandbox --settings "$readonly_cmds" --print-timeout "${AGY_ASK_TIMEOUT:-15m}")
+[[ -n "${AGY_ASK_MODEL:-}" ]] && args+=(--model "$AGY_ASK_MODEL")
+# 结构化输出才带用量；回答文字由 ai-event 还原，屏幕上看到的和以前一样
+args+=(--output-format json)
+
+# 事件文件路径在切换目录前定成绝对路径，开始和结束才会写进同一个文件
+if [[ -n "${AIDASH_EVENTS:-}" && "$AIDASH_EVENTS" != /* ]]; then export AIDASH_EVENTS="$PWD/$AIDASH_EVENTS"; fi
+# 给三 AI 看板记事件：静默写入，失败也不影响派活
+ai_event() { command -v ai-event >/dev/null 2>&1 && ai-event "$@" >/dev/null 2>&1 || true; }
+start_ms="$(python3 -c 'import time;print(int(time.time()*1000))' 2>/dev/null || echo 0)"
+raw="$(mktemp)"; usage_file="$(mktemp)"
+dir="$(cd "$dir" && pwd)"
+ai_event start --agent gemini --run "$run_id" --pid $$ --role "$role" --cwd "$dir" --log "$log" --task="$task"
+trap 'rc=$?; ai_event end --agent gemini --run "$run_id" --pid $$ --exit $rc --start-ms "$start_ms" --usage-file "$usage_file"; rm -f "$raw" "$usage_file"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM
+
+cd "$dir"
+set +e
+agy "${args[@]}" > "$raw"
+rc=$?
+# 终端命令被拦下、交了白卷时，提醒它换写法再试一次；两次的用量都要算上
+blocked_empty() {
+  python3 -c '
+import json, sys
+d = json.loads(open(sys.argv[1]).read(), strict=False)
+cmd = any(isinstance(x, dict) and x.get("action") == "command" for x in d.get("denied_actions") or [])
+sys.exit(0 if cmd and not str(d.get("response") or "").strip() else 1)' "$1" 2>/dev/null
+}
+if blocked_empty "$raw"; then
+  first_usage="$(mktemp)"
+  command -v ai-event >/dev/null 2>&1 && ai-event agy-json "$raw" "$first_usage" >/dev/null 2>&1
+  retry_args=("${args[@]}")
+  retry_args[1]="${prompt}
+- 上一次你的终端命令被拦下了。这次优先用自带的读文件工具；确实要用终端时，只能用${cmds_text}（找文件用 ls -R 或 grep -rl），不要用 find，不要用管道、重定向、&& 或 ;。"
+  agy "${retry_args[@]}" > "$raw"
+  rc=$?
+fi
+if command -v ai-event >/dev/null 2>&1; then
+  ai-event agy-json "$raw" "$usage_file" | tee "$log"
+  st=("${PIPESTATUS[@]}"); parse_rc=${st[0]}; tee_rc=${st[1]}
+  if [[ -n "${first_usage:-}" ]]; then
+    python3 -c '
+import json, sys
+tot = {}
+for f in sys.argv[1:]:
+    try:
+        for k, v in json.load(open(f)).items():
+            tot[k] = tot.get(k, 0) + v
+    except (OSError, ValueError):
+        pass
+json.dump(tot, open(sys.argv[2], "w"))' "$first_usage" "$usage_file" 2>/dev/null
+    rm -f "$first_usage"
+  fi
+else
+  tee "$log" < "$raw"; tee_rc=$?; parse_rc=0
+fi
+set -e
+(( rc == 0 )) && rc=$parse_rc
+echo "" >&2
+if (( tee_rc != 0 )); then
+  echo "（回答没能存进日志：${log}）" >&2
+  (( rc == 0 )) && rc=1
+else
+  echo "（Gemini 的回答已存到：${log}）" >&2
+fi
+exit $rc

@@ -1,0 +1,5 @@
+{"timestamp":"2026-12-02T21:50:00.000Z","type":"session_meta","payload":{"id":"cross-midnight","originator":"codex_desktop"}}
+{"timestamp":"2026-12-02T21:59:59.999Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-02T22:00:00.000Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-02T22:00:01.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":400,"cached_input_tokens":100,"output_tokens":70,"total_tokens":470}},"rate_limits":null}}
+{"timestamp":"2026-12-02T22:00:02.000Z","type":"event_msg","payload":{"type":"task_complete"}}

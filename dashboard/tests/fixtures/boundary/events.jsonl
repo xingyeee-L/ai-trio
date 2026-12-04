@@ -1,0 +1,4 @@
+{"ts":"2026-12-02T21:59:30.000Z","event":"start","run_id":"yesterday","agent":"gemini","pid":100,"role":"plan","cwd":"/fake/project","task":"昨天","log":"/fake/yesterday.md"}
+{"ts":"2026-12-02T21:59:59.999Z","event":"end","run_id":"yesterday","agent":"gemini","pid":100,"exit_code":0,"duration_ms":29999,"usage":{"input_tokens":100,"output_tokens":10,"cache_read_tokens":5}}
+{"ts":"2026-12-02T22:00:00.000Z","event":"start","run_id":"today","agent":"gemini","pid":101,"role":"plan","cwd":"/fake/project","task":"今天","log":"/fake/today.md"}
+{"ts":"2026-12-02T22:00:01.000Z","event":"end","run_id":"today","agent":"gemini","pid":101,"exit_code":0,"duration_ms":1000,"usage":{"input_tokens":20,"output_tokens":5,"cache_read_tokens":12}}

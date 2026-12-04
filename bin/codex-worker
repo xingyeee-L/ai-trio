@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# codex-worker：让 Claude 把独立的编码任务派给 Codex（GPT）。
+# 只能改指定工作树里的文件；不装依赖、不提交、不推送（这些由 Claude 做）。
+# 用法：
+#   codex-worker <工作树> "任务"
+#   codex-worker --review <工作树> "审查范围和要求"     只审查不修改
+#   codex-worker [--review] --resume <会话ID> <工作树> "追加指令"
+# 可选环境变量：CODEX_WORKER_MODEL（指定模型）、CODEX_WORKER_EFFORT（推理深度，默认 high）
+set -euo pipefail
+
+usage() {
+  echo '用法：codex-worker <工作树> "任务"' >&2
+  echo '      codex-worker --review <工作树> "审查范围和要求"' >&2
+  echo '      codex-worker [--review] --resume <会话ID> <工作树> "追加指令"' >&2
+  exit 2
+}
+
+mode="code"
+if [[ "${1:-}" == "--review" ]]; then mode="review"; shift; fi
+session=""
+if [[ "${1:-}" == "--resume" ]]; then
+  [[ $# -eq 4 ]] || usage
+  session="$2"; shift 2
+fi
+[[ $# -eq 2 ]] || usage
+dir="$1"; task="$2"
+[[ -d "$dir" ]] || { echo "工作树不存在：$dir" >&2; exit 1; }
+dir="$(cd "$dir" && pwd)"
+git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+  || { echo "这个目录不是 git 仓库，Codex 需要在 git 仓库里干活：$dir" >&2; exit 1; }
+command -v codex >/dev/null || { echo "没找到 codex，请先运行 setup.sh 安装 Codex CLI" >&2; exit 1; }
+
+if [[ "$mode" == "review" ]]; then
+  rules='工作规则（只审查，不修改）：
+- 你是审查者，只完成这次审查，不向其他 AI 派活。
+- 绝对不改、不建、不删工作树里的任何文件；不安装依赖、不联网、不 git commit、不 push。要复现问题，只在系统临时目录里写临时文件。
+- 先看清这次改了什么（git diff 和任务里点名的文件）。原有的、有意保留的设计不算这次的问题，除非这次改动把它弄坏了。
+- 能复现的就复现，写明“已复现”；只是读代码推断的写明“推断”。沙箱里跑不了的测试，写明是哪项、为什么跑不了。
+- 用中文汇报，按这个顺序：
+  1. 必须修：只限会丢数据、泄露文件或密钥或隐私、算错钱或算错数、让功能坏掉的问题。每条写：文件和行号 → 什么情况下触发 → 后果 → 最小改法。没有就写“无”，不要凑数。
+  2. 建议：不挡合并的改进；原有代码里的问题标明“非本次引入”。
+  3. 没看全或没把握的地方。'
+else
+  rules='工作规则：
+- 你是执行工程师，只完成这个任务，不向其他 AI 派活。
+- 只改这个工作树里的文件，只做任务要求的事，不顺手加功能；同一个东西在接口、配置、测试里的同类一起改全。
+- 不安装依赖、不联网、不 git commit、不 push。
+- 改完自己运行已有的测试（如果有）。
+- 最后用中文汇报，按这个顺序：改了哪些文件、各改了什么 → 测试结果 → 没做完或没把握的地方。'
+fi
+
+prompt="${rules}
+
+任务：
+${task}"
+
+log_dir="$HOME/ai-workflow/logs"
+mkdir -p "$log_dir" && chmod 700 "$log_dir"
+# 日志名带上 run_id，同一秒派两次活也不会写进同一个文件
+run_id="$(date +%Y%m%d%H%M%S)-$$"
+log="$log_dir/codex-${run_id}.log"
+# 完整输出里可能有代码和隐私，只让自己能读
+(umask 077; : > "$log")
+
+common=(-c 'sandbox_mode="workspace-write"' -c "model_reasoning_effort=\"${CODEX_WORKER_EFFORT:-high}\"")
+[[ -n "${CODEX_WORKER_MODEL:-}" ]] && common+=(-m "$CODEX_WORKER_MODEL")
+
+# 事件文件路径在切换目录前定成绝对路径，开始和结束才会写进同一个文件
+if [[ -n "${AIDASH_EVENTS:-}" && "$AIDASH_EVENTS" != /* ]]; then export AIDASH_EVENTS="$PWD/$AIDASH_EVENTS"; fi
+# 给三 AI 看板记事件：静默写入，失败也不影响派活
+ai_event() { command -v ai-event >/dev/null 2>&1 && ai-event "$@" >/dev/null 2>&1 || true; }
+start_ms="$(python3 -c 'import time;print(int(time.time()*1000))' 2>/dev/null || echo 0)"
+role="$mode"; [[ "$mode" == "code" && -n "$session" ]] && role="resume"
+ai_event start --agent codex --run "$run_id" --pid $$ --role "$role" --cwd "$dir" --log "$log" --task="$task"
+sid="$session"
+trap 'rc=$?; ai_event end --agent codex --run "$run_id" --pid $$ --exit $rc --start-ms "$start_ms" --codex-session "$sid"' EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM
+
+cd "$dir"
+# 审查前后各记一次工作树状态，审查期间文件有变化就明说
+# 还没有提交记录的仓库里 git diff HEAD 会报错，不能让它中断派活
+# 未跟踪文件的内容变化 git diff 看不到，单独算一遍
+# 暂存区和工作文件分开比（没有提交记录的仓库也能比）；被 .gitignore 忽略的不算，跑测试、编译会正常写那些文件
+tree_state() {
+  { git status --porcelain=v1 -uall || true; git diff --cached || true; git diff || true
+    git ls-files -z --others --exclude-standard | xargs -0 shasum 2>/dev/null || true; } 2>/dev/null | shasum | cut -c1-40
+}
+[[ "$mode" == "review" ]] && before="$(tree_state)"
+set +e
+if [[ -z "$session" ]]; then
+  codex "${common[@]}" exec "$prompt" 2>&1 | tee "$log"
+  st=("${PIPESTATUS[@]}")
+else
+  # 续接审查时把审查规则再带上，免得续接后忘了只能审查
+  more="$task"; [[ "$mode" == "review" ]] && more="$prompt"
+  codex "${common[@]}" exec resume "$session" "$more" 2>&1 | tee "$log"
+  st=("${PIPESTATUS[@]}")
+fi
+rc=${st[0]}; tee_rc=${st[1]}
+set -e
+(( rc == 0 && tee_rc != 0 )) && rc=1
+if [[ "$mode" == "review" && "$(tree_state)" != "$before" ]]; then
+  echo "（注意：审查期间工作树有变化，请用 git status 核对是不是 Codex 改了文件）" >&2
+  rc=3
+fi
+
+found="$(grep -m1 -oiE 'session id: *[0-9a-f-]{8,}' "$log" | sed -E 's/.*: *//' || true)"
+[[ -n "$found" ]] && sid="$found"
+echo "" >&2
+flag=""; [[ "$mode" == "review" ]] && flag="--review "
+[[ -n "$sid" ]] && echo "（会话ID：${sid}，追加指令用：codex-worker ${flag}--resume $sid \"$dir\" \"...\"）" >&2
+if (( tee_rc != 0 )); then echo "（记录没能存进日志：${log}）" >&2; else echo "（完整记录：${log}）" >&2; fi
+exit $rc

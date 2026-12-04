@@ -1,0 +1,3 @@
+{"type":"last-prompt","lastPrompt":"把这四十个字符后面的内容截掉把这四十个字符后面的内容截掉把这四十个字符后面的内容截掉把这四十个字符后面的内容截掉"}
+{"type":"assistant","timestamp":"2026-12-03T00:17:00.000Z","message":{"id":"msg-shared","model":"claude-opus-5-5","stop_reason":null,"usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":40,"output_tokens":2}}}
+{"type":"assistant","timestamp":"2026-12-03T00:18:00.000Z","message":{"id":"msg-shared","model":"claude-opus-5-5","stop_reason":"tool_use","usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":40,"output_tokens":6}}}

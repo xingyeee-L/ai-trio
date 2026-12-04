@@ -1,0 +1,3 @@
+{"type":"user","timestamp":"2026-12-03T00:20:10.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tool-1","content":"result"}]}}
+{"type":"user","timestamp":"2026-12-03T00:20:15.000Z","message":{"content":"继续"}}
+{"type":"user","timestamp":"2026-12-03T00:20:20.000Z","message":{"content":[{"type":"text","text":"array without a result"}]}}

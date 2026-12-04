@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""ai-event：派活脚本给三 AI 看板记事件。任何错误都静默吞掉，绝不影响派活本身。
+
+  ai-event start --agent gemini --run ID --role plan --cwd DIR --log FILE --task TEXT --pid N
+  ai-event end   --agent gemini --run ID --pid N --exit N --start-ms MS [--usage-file F] [--codex-session S]
+  ai-event agy-json RAW USAGE_OUT   把 agy 的 JSON 输出还原成回答文字打到标准输出，用量写进 USAGE_OUT
+"""
+import argparse
+import fcntl
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone
+
+
+def events_path():
+    return os.path.abspath(os.path.expanduser(os.environ.get("AIDASH_EVENTS") or "~/ai-workflow/logs/events.jsonl"))
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def append(rec):
+    path = events_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    line = json.dumps(rec, ensure_ascii=False) + "\n"
+    # 任务摘要只给本人看：文件权限 0600
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        # 收不紧权限就不写，免得任务摘要被别的账户读到
+        os.close(fd)
+        return
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(line)
+        fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def cmd_start(a):
+    task = " ".join((a.task or "").split())[:120]
+    append({"ts": now_iso(), "event": "start", "run_id": a.run, "agent": a.agent, "pid": a.pid,
+            "role": a.role, "cwd": a.cwd, "task": task, "log": a.log})
+
+
+def cmd_end(a):
+    usage = None
+    if a.usage_file:
+        try:
+            with open(a.usage_file, encoding="utf-8") as f:
+                txt = f.read().strip()
+            usage = json.loads(txt) if txt else None
+        except (OSError, ValueError):
+            usage = None
+    dur = max(0, int(time.time() * 1000) - a.start_ms) if a.start_ms else None
+    rec = {"ts": now_iso(), "event": "end", "run_id": a.run, "agent": a.agent, "pid": a.pid,
+           "exit_code": a.exit, "duration_ms": dur, "usage": usage}
+    if a.agent == "codex":
+        rec["codex_session"] = a.codex_session or None
+    append(rec)
+
+
+def cmd_agy_json(raw_path, usage_out):
+    """把 agy 的 JSON 输出还原成回答文字。返回 0 成功；1 失败（失败原因一定打印出来）。"""
+    try:
+        with open(raw_path, encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except OSError as exc:
+        sys.stdout.write(f"（读不到 Gemini 的输出：{exc}）\n")
+        return 1
+    try:
+        # agy 偶尔会在字符串里带未转义的控制字符，宽松解析
+        data = json.loads(raw, strict=False)
+        if not isinstance(data, dict):
+            raise ValueError
+    except ValueError:
+        sys.stdout.write(raw if raw.strip() else "（Gemini 没有任何输出）\n")
+        return 1
+    u = data.get("usage")
+    if isinstance(u, dict):
+        keep = {k: u[k] for k in ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens") if isinstance(u.get(k), int)}
+        try:
+            with open(usage_out, "w", encoding="utf-8") as f:
+                json.dump(keep, f)
+        except OSError:
+            pass
+    text = str(data.get("response") or "")
+    ok = data.get("status") in (None, "SUCCESS") and text.strip() != ""
+    if text:
+        sys.stdout.write(text if text.endswith("\n") else text + "\n")
+    if not ok:
+        why = []
+        if data.get("status") not in (None, "SUCCESS"):
+            why.append(f"状态 {data.get('status')}")
+        if data.get("error"):
+            why.append(f"错误：{data.get('error')}")
+        denied = data.get("denied_actions") or []
+        if denied:
+            names = "、".join(str(d.get("display_name") or d.get("action")) for d in denied if isinstance(d, dict))
+            why.append(f"被拦下的操作：{names}")
+        if not text.strip():
+            why.append("没有交回答案")
+        sys.stdout.write("（Gemini 这次失败了：" + "；".join(why or ["原因不明"]) + "）\n")
+        return 1
+    return 0
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "agy-json":
+        if len(sys.argv) != 4:
+            return 2
+        return cmd_agy_json(sys.argv[2], sys.argv[3])
+    p = argparse.ArgumentParser()
+    p.add_argument("event", choices=["start", "end"])
+    p.add_argument("--agent", required=True)
+    p.add_argument("--run", required=True)
+    p.add_argument("--pid", type=int, required=True)
+    p.add_argument("--role")
+    p.add_argument("--cwd")
+    p.add_argument("--log")
+    p.add_argument("--task")
+    p.add_argument("--exit", type=int, default=0)
+    p.add_argument("--start-ms", type=int)
+    p.add_argument("--usage-file")
+    p.add_argument("--codex-session")
+    a = p.parse_args()
+    try:
+        (cmd_start if a.event == "start" else cmd_end)(a)
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        sys.exit(0)

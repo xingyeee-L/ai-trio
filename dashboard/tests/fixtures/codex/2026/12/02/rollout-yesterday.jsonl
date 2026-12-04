@@ -1,0 +1,4 @@
+{"timestamp":"2026-12-02T23:50:00.000Z","type":"session_meta","payload":{"id":"yesterday","originator":"codex_desktop"}}
+{"timestamp":"2026-12-02T23:50:10.000Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-02T23:50:20.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":500,"cached_input_tokens":50,"output_tokens":50,"total_tokens":550}},"rate_limits":null}}
+{"timestamp":"2026-12-02T23:50:30.000Z","type":"event_msg","payload":{"type":"task_complete"}}

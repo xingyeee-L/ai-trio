@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"2026-12-03T00:20:30.000Z","message":{"id":"msg-child","model":"claude-haiku","stop_reason":"tool_use","usage":{"input_tokens":9,"cache_creation_input_tokens":4,"cache_read_input_tokens":13,"output_tokens":3}}}

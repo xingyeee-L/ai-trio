@@ -1,0 +1,2 @@
+{"type":"last-prompt","lastPrompt":"等待确认"}
+{"type":"assistant","timestamp":"2026-12-03T00:20:00.000Z","message":{"id":"msg-wait","model":"claude-opus-5-5","stop_reason":"end_turn","usage":{"input_tokens":7,"cache_creation_input_tokens":3,"cache_read_input_tokens":11,"output_tokens":5}}}

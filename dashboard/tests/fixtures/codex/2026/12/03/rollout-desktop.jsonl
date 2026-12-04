@@ -1,0 +1,5 @@
+{"timestamp":"2026-12-03T00:10:00.000Z","type":"session_meta","payload":{"id":"desktop","originator":"codex_desktop"}}
+{"timestamp":"2026-12-03T00:20:00.000Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-03T00:20:10.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":30,"output_tokens":13,"total_tokens":113}},"rate_limits":{"plan_type":"plus","primary":{"used_percent":1.0,"window_minutes":300,"resets_at":1796256000},"secondary":null}}}
+{"timestamp":"2026-12-03T00:20:20.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":60,"output_tokens":20,"total_tokens":220}},"rate_limits":null}}
+{"timestamp":"2026-12-03T00:20:50.000Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"plan_type":"plus","primary":{"used_percent":3.0,"window_minutes":300,"resets_at":1796256000},"secondary":{"used_percent":4.0,"window_minutes":10080,"resets_at":1796688000}}}}

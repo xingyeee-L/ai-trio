@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2026-12-02T21:59:59.999Z","message":{"id":"msg-old","model":"claude-opus","stop_reason":"end_turn","usage":{"input_tokens":80,"cache_creation_input_tokens":2,"cache_read_input_tokens":10,"output_tokens":9}}}
+{"type":"assistant","timestamp":"2026-12-02T22:00:00.000Z","message":{"id":"msg-new","model":"claude-opus","stop_reason":"end_turn","usage":{"input_tokens":3,"cache_creation_input_tokens":2,"cache_read_input_tokens":6,"output_tokens":4}}}

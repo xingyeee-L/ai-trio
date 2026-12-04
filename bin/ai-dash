@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# ai-dash：三 AI 办公室看板。只在本机 127.0.0.1 上开服务，数据不出电脑。
+# 用法：
+#   ai-dash            启动（已在跑就跳过）并在浏览器打开
+#   ai-dash mini       打开角落小窗版
+#   ai-dash start | stop | status
+# 可选环境变量：AIDASH_PORT（默认 8765）
+set -uo pipefail
+
+WF="$HOME/ai-workflow"
+port="${AIDASH_PORT:-8765}"
+pidf="$WF/logs/dashboard.pid"
+url="http://127.0.0.1:$port/"
+mkdir -p "$WF/logs"
+
+# 只认真正的看板进程：编号可能被别的程序重用，所以要核对它的完整命令行
+cmdline="$WF/dashboard/server.py --port $port"
+alive() {
+  [[ -f "$pidf" ]] || return 1
+  local pid; pid="$(cat "$pidf")"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ "$(ps -p "$pid" -o command= 2>/dev/null | sed -E 's|^[^ ]+ ||')" == "$cmdline" ]]
+}
+# 只认看板的数据格式：三个 AI 都在，避免把端口上别的服务当成看板
+answering() { curl -fsS -m 2 "${url}api/snapshot" 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);a=d.get("agents");sys.exit(0 if isinstance(a,dict) and {"claude","gemini","codex"}<=set(a) else 1)' 2>/dev/null; }
+
+# 采集器需要 Python 3.10 以上：PATH 里的 python3 太旧时，试常见安装位置
+pick_python() {
+  local c
+  for c in python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+    command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys;sys.exit(0 if sys.version_info>=(3,10) else 1)' 2>/dev/null && { echo "$c"; return 0; }
+  done
+  return 1
+}
+
+start() {
+  if alive; then
+    # 进程还在：只是一时没响应就别再起第二个，免得覆盖记录、之后停不掉原来那个
+    for _ in 1 2 3 4 5; do answering && { echo "看板已在运行：$url"; return 0; }; sleep 1; done
+    echo "看板进程还在但没有响应，可以先运行 ai-dash stop 再启动" >&2; return 1
+  fi
+  local py; py="$(pick_python)" || { echo "没找到 Python 3.10 以上，看板需要它" >&2; return 1; }
+  [[ -f "$WF/dashboard/server.py" ]] || { echo "没找到 $WF/dashboard/server.py，请先运行 setup.sh" >&2; return 1; }
+  nohup "$py" "$WF/dashboard/server.py" --port "$port" >> "$WF/logs/dashboard.log" 2>&1 &
+  echo $! > "$pidf"
+  for _ in $(seq 1 30); do
+    alive || break
+    answering && { echo "看板已启动：$url"; return 0; }
+    sleep 0.2
+  done
+  echo "看板没能启动，看看 $WF/logs/dashboard.log" >&2; return 1
+}
+
+case "${1:-open}" in
+  open)   start && open "$url" ;;
+  mini)   start && open "${url}#mini" ;;
+  start)  start ;;
+  stop)   if alive; then kill "$(cat "$pidf")" && rm -f "$pidf" && echo "看板已停止"; else rm -f "$pidf"; echo "看板没在运行"; fi ;;
+  status)
+    # 只取一次快照：既判断看板在不在跑，也列出读不懂的记录（多半是工具升级改了格式）
+    if alive && curl -fsS -m 3 "${url}api/snapshot" 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+a = d.get("agents")
+if not (isinstance(a, dict) and {"claude", "gemini", "codex"} <= set(a)):
+    sys.exit(1)
+print("看板在运行：" + sys.argv[1])
+errs = d.get("errors") or []
+if errs:
+    print(f"有 {len(errs)} 处记录没读懂（多半是工具升级改了格式，需要更新看板）：")
+    for e in errs[:3]:
+        print("  - " + e)
+' "$url" 2>/dev/null; then :; else echo "看板没在运行"; fi ;;
+  *) echo '用法：ai-dash [open|mini|start|stop|status]' >&2; exit 2 ;;
+esac

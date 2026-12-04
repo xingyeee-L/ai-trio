@@ -1,0 +1,6 @@
+{"ts":"2026-12-03T00:18:00.000Z","event":"start","run_id":"gem-ok","agent":"gemini","pid":100,"role":"plan","cwd":"/fake/project","task":"已完成的任务","log":"/fake/gem-ok.md"}
+{"ts":"2026-12-03T00:19:10.000Z","event":"end","run_id":"gem-ok","agent":"gemini","pid":100,"exit_code":0,"duration_ms":70000,"usage":{"input_tokens":60,"output_tokens":10,"cache_read_tokens":75}}
+{"ts":"2026-12-03T00:19:35.000Z","event":"start","run_id":"gem-interrupted","agent":"gemini","pid":101,"role":"copy","cwd":"/fake/project","task":"中断的任务","log":"/fake/gem-interrupted.md"}
+{"ts":"2026-12-03T00:20:00.000Z","event":"start","run_id":"gem-live","agent":"gemini","pid":102,"role":"plan","cwd":"/fake/project","task":"运行中的任务","log":"/fake/gem-live.md"}
+{"ts":"2026-12-03T00:19:30.000Z","event":"start","run_id":"codex-ok","agent":"codex","pid":103,"role":"code","cwd":"/fake/project","task":"写代码","log":"/fake/codex-ok.md"}
+{"ts":"2026-12-03T00:20:30.000Z","event":"end","run_id":"codex-ok","agent":"codex","pid":103,"exit_code":0,"duration_ms":60000,"usage":null,"codex_session":"worker"}
