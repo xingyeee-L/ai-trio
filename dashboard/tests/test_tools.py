@@ -1,13 +1,17 @@
-"""派活脚本辅助工具 ai-event 的测试。"""
+"""工作流安装和命令行工具的测试。"""
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import shlex
 import stat
 import tempfile
 import unittest
+import urllib.request
+import urllib.response
 from contextlib import redirect_stdout
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 
@@ -224,6 +228,255 @@ class ShellScriptStyleTests(unittest.TestCase):
                for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
                if re.search(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", line)]
         self.assertEqual(bad, [])
+
+
+class SettingsMergeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        setup = SCRIPT.parent.parent / "setup.sh"
+        block = setup.read_text(encoding="utf-8").split('\nSETTINGS="$settings" ', 1)[1]
+        code = block.split("\n", 1)[1].split("\nPY\n", 1)[0]
+        cls.merge_code = compile(code, str(setup), "exec")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve() / "home with spaces"
+        self.settings = self.home / ".claude" / "settings.json"
+        self.settings.parent.mkdir(parents=True)
+        self.quota = str(self.home / "ai-workflow/bin/ai-quota")
+        self.status = str(self.home / "ai-workflow/bin/ai-statusline")
+
+    def merge(self):
+        out = io.StringIO()
+        with patch.dict(os.environ, SETTINGS=str(self.settings), QUOTA_CMD=self.quota, STATUS_CMD=self.status), \
+                redirect_stdout(out):
+            try:
+                exec(self.merge_code, {})
+            except SystemExit as exc:
+                return exc.code, out.getvalue()
+        return 0, out.getvalue()
+
+    def test_new_settings_are_private_and_quote_commands(self):
+        rc, out = self.merge()
+        self.assertEqual(rc, 0, out)
+        data = json.loads(self.settings.read_bytes())
+        hook, = data["hooks"]["UserPromptSubmit"][0]["hooks"]
+        self.assertEqual(hook, {"type": "command", "command": shlex.quote(self.quota), "timeout": 5})
+        self.assertEqual(data["statusLine"], {"type": "command", "command": shlex.quote(self.status)})
+        self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
+        self.assertEqual(list(self.settings.parent.iterdir()), [self.settings])
+
+    def test_migrates_existing_commands_in_place_and_second_run_is_a_noop(self):
+        data = {"hooks": {"UserPromptSubmit": [{"matcher": "", "hooks": [
+            {"type": "command", "command": "custom-hook"},
+            {"type": "command", "command": self.quota, "timeout": 9}]}]},
+            "statusLine": {"type": "command", "command": self.status, "padding": 2}, "other": True}
+        self.settings.write_text(json.dumps(data), encoding="utf-8")
+        rc, out = self.merge()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("你已经有自己的状态栏", out)
+        data["hooks"]["UserPromptSubmit"][0]["hooks"][1]["command"] = shlex.quote(self.quota)
+        data["statusLine"]["command"] = shlex.quote(self.status)
+        self.assertEqual(json.loads(self.settings.read_bytes()), data)
+
+        rc, out = self.merge()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("已经接好", out)
+        self.assertEqual(json.loads(self.settings.read_bytes()), data)
+        self.assertEqual(len(list(self.settings.parent.glob("settings.json.bak.*"))), 1)
+
+    def test_quoted_hook_is_recognized_when_keeping_a_custom_statusline(self):
+        data = {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": shlex.quote(self.quota)}]}]},
+                "statusLine": {"type": "command", "command": "custom-statusline"}}
+        self.settings.write_text(json.dumps(data), encoding="utf-8")
+        rc, out = self.merge()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("你已经有自己的状态栏", out)
+        self.assertEqual(json.loads(self.settings.read_bytes()), data)
+        self.assertEqual(list(self.settings.parent.iterdir()), [self.settings])
+
+    def test_symlink_preserved_and_real_target_backed_up_with_original_mode(self):
+        target = self.home / "config" / "claude.json"
+        target.parent.mkdir()
+        original = b'{ "other": true }\n'
+        target.write_bytes(original)
+        target.chmod(0o640)
+        link = Path("../config/claude.json")
+        self.settings.symlink_to(link)
+        created = []
+        mkstemp = tempfile.mkstemp
+
+        def capture_file(*args, **kwargs):
+            fd, name = mkstemp(*args, **kwargs)
+            created.append((Path(name), stat.S_IMODE(os.fstat(fd).st_mode)))
+            return fd, name
+
+        with patch.object(tempfile, "mkstemp", side_effect=capture_file):
+            rc, out = self.merge()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.settings.readlink(), link)
+        self.assertTrue(json.loads(target.read_bytes())["other"])
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        backup, = target.parent.glob("claude.json.bak.*")
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o640)
+        self.assertEqual(list(self.settings.parent.iterdir()), [self.settings])
+        staged = [name for name, mode in created if name.name.startswith("claude.json.tmp.") and mode == 0o600]
+        self.assertEqual(len(staged), 1)
+        self.assertEqual(staged[0].parent, target.parent)
+        self.assertFalse(staged[0].exists())
+
+    def test_concurrent_save_stops_merge_and_cleans_up(self):
+        self.settings.write_bytes(b'{ "other": true }\n')
+        updated = b'{"other":true}\n'
+        fchmod = os.fchmod
+
+        def save_concurrently(fd, mode):
+            self.settings.write_bytes(updated)
+            fchmod(fd, mode)
+
+        with patch.object(os, "fchmod", side_effect=save_concurrently):
+            rc, out = self.merge()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("设置在安装时被改过，请重跑 setup.sh", out)
+        self.assertEqual(self.settings.read_bytes(), updated)
+        self.assertEqual(list(self.settings.parent.iterdir()), [self.settings])
+
+    def test_failed_replace_cleans_up_without_touching_original_or_fixed_tmp_path(self):
+        self.settings.write_text("{}", encoding="utf-8")
+        fixed_tmp = self.settings.with_suffix(".json.tmp")
+        other_file = self.home / "untouched"
+        other_file.write_text("keep", encoding="utf-8")
+        fixed_tmp.symlink_to(other_file)
+        with patch.object(os, "replace", side_effect=OSError("replace failed")), \
+                self.assertRaisesRegex(OSError, "replace failed"):
+            self.merge()
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), "{}")
+        self.assertEqual(fixed_tmp.readlink(), other_file)
+        self.assertEqual(other_file.read_text(encoding="utf-8"), "keep")
+        self.assertCountEqual(self.settings.parent.iterdir(), [self.settings, fixed_tmp])
+
+
+def load_tool(name):
+    path = SCRIPT.parent / name
+    ld = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(path))
+    sp = importlib.util.spec_from_loader(ld.name, ld)
+    mod = importlib.util.module_from_spec(sp)
+    ld.exec_module(mod)
+    return mod
+
+
+class StatuslineTests(unittest.TestCase):
+    def run_tool(self, data, d):
+        import subprocess
+        env = dict(os.environ, AIDASH_CLAUDE_LIMITS=str(Path(d) / "state" / "limits.json"))
+        return subprocess.run(["python3", str(SCRIPT.parent / "ai-statusline")], input=data, env=env,
+                              capture_output=True, text=True, timeout=10)
+
+    def test_saves_limits_privately_and_shows_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = {"model": {"display_name": "Opus"}, "rate_limits": {
+                "five_hour": {"used_percentage": 41.6, "resets_at": 4102444800},
+                "seven_day": {"used_percentage": 18, "resets_at": 4102444800}}}
+            r = self.run_tool(json.dumps(data), d)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "Opus  Claude 额度已用 5小时 42% · 本周 18%"))
+            path = Path(d) / "state" / "limits.json"
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved["five_hour"], {"used_percentage": 41.6, "resets_at": 4102444800})
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            # 没有额度字段（会话刚开始）：不覆盖已存的数
+            r = self.run_tool(json.dumps({"model": {"display_name": "Opus"}}), d)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "Opus"))
+            self.assertEqual(json.loads(path.read_text())["seven_day"]["used_percentage"], 18)
+            # 乱输入也不出错
+            self.assertEqual(self.run_tool("not json", d).returncode, 0)
+
+
+class QuotaLineTests(unittest.TestCase):
+    def test_line_reports_each_agent_and_who_to_offload_to(self):
+        from datetime import datetime, timezone
+        ai_quota = load_tool("ai-quota")
+        now = datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc)
+        snap = {"agents": {
+            "claude": {"quota": {"primary": {"used_percent": 72.4, "resets_at": "2026-12-05T11:30:00Z"},
+                                 "secondary": {"used_percent": 30}}},
+            "codex": {"quota": {"primary": None, "secondary": {"used_percent": 12}}},
+            "gemini": {"quota": None, "quota_note": "agy 没装"}}}
+        self.assertEqual(ai_quota.line(snap, now),
+                         "【三家额度已用】Claude 5小时 72%（1小时30分后重置）、本周 30%；Codex 本周 12%；"
+                         "Gemini 读不到（agy 没装）。偏紧：Claude，能派的优先派给 Codex。")
+        snap["agents"]["claude"]["quota"]["primary"]["used_percent"] = 10
+        self.assertEqual(ai_quota.line(snap, now).count("偏紧"), 0)
+
+    def test_labels_follow_window_minutes_in_both_slots(self):
+        ai_quota = load_tool("ai-quota")
+        snap = {"agents": {
+            "claude": {"quota": {"primary": {"used_percent": 12, "window_minutes": 1440},
+                                 "secondary": {"used_percent": 33, "window_minutes": 4320}}},
+            "codex": {"quota": {"primary": {"used_percent": 16, "window_minutes": 10080},
+                                "secondary": {"used_percent": 25, "window_minutes": 300}}},
+            "gemini": {"quota": {"primary": {"used_percent": 4, "window_minutes": 90},
+                                 "secondary": {"used_percent": 8, "window_minutes": 30}}}}}
+        self.assertEqual(ai_quota.line(snap), "【三家额度已用】Claude 24小时 12%、3天 33%；"
+                         "Codex 本周 16%、5小时 25%；Gemini 1小时30分 4%、30分钟 8%。")
+
+
+class QuotaRequestTests(unittest.TestCase):
+    DASHBOARD = b'{"agents": {"claude": {}, "codex": {}, "gemini": {}}}'
+
+    def run_tool(self, port, redirect=None, body=DASHBOARD):
+        ai_quota = load_tool("ai-quota")
+        env = {"HOME": "/unused", "http_proxy": "http://proxy.invalid:8080", "no_proxy": ""}
+        if port is not None:
+            env["AIDASH_PORT"] = port
+        out = io.StringIO()
+        headers = Message()
+        code = 200
+        if redirect:
+            code = 302
+            headers["Location"] = redirect
+        with patch.dict(os.environ, env, clear=True), redirect_stdout(out), \
+                patch.object(urllib.request.HTTPHandler, "do_open", autospec=True) as http_open, \
+                patch.object(ai_quota.subprocess, "Popen") as start:
+            def response(handler, connection, request):
+                result = urllib.response.addinfourl(io.BytesIO(body), headers, request.full_url, code)
+                result.msg = "Found" if redirect else "OK"
+                return result
+
+            http_open.side_effect = response
+            ai_quota.main()
+        return out.getvalue(), [call.args[2] for call in http_open.call_args_list], start
+
+    def test_direct_request_uses_valid_port_or_defaults_to_8765(self):
+        cases = [("1", "1"), ("65535", "65535")]
+        # 带前导零的不认，免得和 ai-dash 记下的进程命令行对不上
+        cases += [(value, "8765") for value in ("08900", None, "", "0", "65536", "-1", "+123", "1_234", " 123", "abc")]
+        for port, expected in cases:
+            with self.subTest(port=port):
+                out, requests, start = self.run_tool(port)
+                request, = requests
+                self.assertEqual(request.full_url, f"http://127.0.0.1:{expected}/api/snapshot")
+                self.assertEqual(request.host, f"127.0.0.1:{expected}")
+                self.assertFalse(request.has_proxy())
+                self.assertIn("【三家额度已用】", out)
+                start.assert_not_called()
+
+    def test_other_service_on_port_is_not_quoted(self):
+        out, _, start = self.run_tool("8765", body=b'{"agents": {"claude": {"quota_note": "INJECTED"}}}')
+        self.assertNotIn("INJECTED", out)
+        self.assertIn("不是看板", out)
+        start.assert_not_called()
+
+    def test_redirect_is_rejected_and_dashboard_starts_with_default_port(self):
+        for location in ("http://elsewhere.invalid/quota", "/another-path"):
+            with self.subTest(location=location):
+                out, requests, start = self.run_tool("invalid", redirect=location)
+                self.assertEqual([r.full_url for r in requests], ["http://127.0.0.1:8765/api/snapshot"])
+                self.assertIn("暂时读不到", out)
+                start.assert_called_once()
+                self.assertEqual(start.call_args.kwargs["env"]["AIDASH_PORT"], "8765")
 
 
 if __name__ == "__main__":

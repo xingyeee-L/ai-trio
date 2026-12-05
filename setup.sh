@@ -17,7 +17,7 @@ warn() { printf '  ! %s\n' "$*"; }
 # 1. 把文件放到主目录下的 ~/ai-workflow（不放桌面，避免命令行工具读桌面时反复弹权限）
 say "1/4 复制工作流文件到 $WF"
 mkdir -p "$WF/bin" "$WF/logs" "$WF/dashboard" "$BIN" "$HOME/.claude"
-TOOLS=(agy-ask codex-worker ai-event ai-dash)
+TOOLS=(agy-ask codex-worker ai-event ai-dash ai-quota ai-statusline)
 for t in "${TOOLS[@]}"; do cp "$SRC/bin/$t" "$WF/bin/$t"; chmod +x "$WF/bin/$t"; done
 cp "$SRC/dashboard/index.html" "$SRC/dashboard/server.py" "$SRC/dashboard/collector.py" "$SRC/dashboard/quota.py" "$WF/dashboard/"
 mkdir -p "$WF/dashboard/sprites" && cp "$SRC/dashboard/sprites/"*.png "$WF/dashboard/sprites/"
@@ -30,7 +30,6 @@ if command -v swiftc >/dev/null 2>&1; then
     echo "   桌宠编译没成功，可以单独运行 bash $SRC/pet/build.sh 看原因"
   fi
 fi
-# 派活记录里有任务摘要，只给本人看
 # 派活记录和完整输出只让自己能读
 chmod 700 "$WF/logs"
 find "$WF/logs" -type f -exec chmod go-rwx {} +
@@ -42,7 +41,7 @@ cp "$SRC/CLAUDE.md" "$WF/CLAUDE.md"
 # 记下仓库位置：规则里说“改原件”，AI 要知道原件在哪
 printf '%s\n' "$SRC" > "$WF/.source"
 for t in "${TOOLS[@]}"; do ln -sf "$WF/bin/$t" "$BIN/$t"; done
-ok "agy-ask、codex-worker、ai-event、ai-dash 已放进 $BIN"
+ok "${TOOLS[*]} 已放进 $BIN"
 # 看板在跑的话重启一下，用上新版本
 if "$WF/bin/ai-dash" status 2>/dev/null | grep -q "^看板在运行"; then "$WF/bin/ai-dash" stop >/dev/null; "$WF/bin/ai-dash" start >/dev/null && ok "看板已重启"; fi
 
@@ -62,6 +61,84 @@ for target in "${targets[@]}"; do
   # 装完核对：两处读到的必须就是仓库里这一份
   if cmp -s "$target" "$SRC/CLAUDE.md"; then ok "$target → $WF/CLAUDE.md"; else warn "$target 没有指向最新规则，请检查"; fi
 done
+
+# 让 Claude Code 每次收到消息时看到三家额度（ai-quota），状态栏顺便存下 Claude 自己的额度（ai-statusline）
+# 只加我们这两项，不动已有的其他设置；改之前先备份
+settings="$HOME/.claude/settings.json"
+SETTINGS="$settings" QUOTA_CMD="$WF/bin/ai-quota" STATUS_CMD="$WF/bin/ai-statusline" python3 - <<'PY' || warn "没能改 ${settings}，额度提示没接上"
+import json, os, shlex, stat, sys, tempfile, time
+
+settings = os.environ["SETTINGS"]
+path = os.path.realpath(settings)
+quota_path, status_path = os.environ["QUOTA_CMD"], os.environ["STATUS_CMD"]
+quota, status = shlex.quote(quota_path), shlex.quote(status_path)
+
+
+def read_settings():
+    try:
+        with open(path, "rb") as f:
+            return f.read(), stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+    except FileNotFoundError:
+        return None, 0o600
+
+
+def write_settings_file(contents, mode, suffix):
+    fd, name = tempfile.mkstemp(prefix=os.path.basename(path) + suffix, dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(contents)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+    except BaseException:
+        os.unlink(name)
+        raise
+    return name
+
+
+original, mode = read_settings()
+try:
+    data = json.loads(original.decode("utf-8")) if original is not None else {}
+    before = json.dumps(data, sort_keys=True)
+except ValueError:
+    print(f"  ! {path} 不是有效的 JSON，没有改它")
+    sys.exit(1)
+groups = data.setdefault("hooks", {}).setdefault("UserPromptSubmit", [])
+installed = False
+for group in groups:
+    for hook in group.get("hooks", []):
+        if hook.get("command") in (quota_path, quota):
+            hook["command"] = quota
+            installed = True
+if not installed:
+    groups.append({"hooks": [{"type": "command", "command": quota, "timeout": 5}]})
+line = data.get("statusLine")
+if line is None:
+    data["statusLine"] = {"type": "command", "command": status}
+elif line.get("command") in (status_path, status):
+    line["command"] = status
+else:
+    print("  ! 你已经有自己的状态栏，没有替换；看板的 Claude 额度只能靠终端登录读取")
+if json.dumps(data, sort_keys=True) == before:
+    print("  ✓ 额度提示和状态栏已经接好")
+    sys.exit(0)
+
+contents = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+tmp = write_settings_file(contents, mode, ".tmp.")
+backup = None
+try:
+    if original is not None:
+        backup = write_settings_file(original, mode, time.strftime(".bak.%Y%m%d-%H%M%S."))
+    if os.path.realpath(settings) != path or read_settings()[0] != original:
+        print("  ! 设置在安装时被改过，请重跑 setup.sh")
+        sys.exit(1)
+    os.replace(tmp, path)
+except BaseException:
+    os.unlink(tmp)
+    if backup is not None:
+        os.unlink(backup)
+    raise
+print("  ✓ Claude Code 每次收到消息会看到三家额度；状态栏显示 Claude 额度")
+PY
 
 # 3. 确保 ~/.local/bin 在命令路径里
 say "3/4 检查命令路径"

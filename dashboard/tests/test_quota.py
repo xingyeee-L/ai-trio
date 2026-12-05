@@ -9,7 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import urllib.error
-from quota import ClaudeQuota, GeminiQuota, parse_agy_usage, parse_claude_usage  # noqa: E402
+from quota import ClaudeQuota, GeminiQuota, parse_agy_usage, parse_claude_usage, read_statusline_limits  # noqa: E402
+
+# 测试不碰真实的状态栏缓存
+os.environ["AIDASH_CLAUDE_LIMITS"] = os.path.join(tempfile.gettempdir(), "aidash-test-no-such-limits.json")
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
@@ -173,6 +176,55 @@ class QuotaTest(unittest.TestCase):
         # 关闭时不读凭证
         q = ClaudeQuota(read_login=lambda: self.fail("不该读"), fetch=deny, enabled=False)
         self.assertIsNone(q.get(NOW))
+
+
+class StatuslineLimitsTests(unittest.TestCase):
+    def write(self, d, saved, five=None, week=None):
+        path = Path(d) / "limits.json"
+        data = {"saved_at": saved}
+        if five:
+            data["five_hour"] = {"used_percentage": five[0], "resets_at": five[1]}
+        if week:
+            data["seven_day"] = {"used_percentage": week[0], "resets_at": week[1]}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_reads_windows_and_drops_reset_ones(self):
+        with tempfile.TemporaryDirectory() as d:
+            later, earlier = NOW.timestamp() + 3600, NOW.timestamp() - 60
+            path = self.write(d, 123.0, five=(42, later), week=(18, earlier))
+            quota, saved = read_statusline_limits(NOW, path)
+            self.assertEqual(saved, 123.0)
+            self.assertEqual(quota["primary"]["used_percent"], 42)
+            self.assertEqual(quota["primary"]["window_minutes"], 300)
+            self.assertIsNone(quota["secondary"])
+            path = self.write(d, 123.0, five=(42, earlier))
+            self.assertEqual(read_statusline_limits(NOW, path), (None, 123.0))
+        self.assertEqual(read_statusline_limits(NOW, "/no/such/file"), (None, None))
+
+    def wait(self, q):
+        q.get(NOW)
+        for _ in range(100):
+            if not q.busy:
+                break
+            time.sleep(0.02)
+
+    def test_fresh_statusline_numbers_win_and_stale_ones_cover_an_expired_login(self):
+        cached = {"plan": None, "primary": {"used_percent": 42.0, "window_minutes": 300,
+                                            "resets_at": "2099-01-01T00:00:00.000Z"}, "secondary": None}
+        q = ClaudeQuota(read_login=lambda: self.fail("新鲜的数不该再查"), fetch=lambda t: self.fail("不该查"),
+                        enabled=True, read_cached=lambda now: (cached, time.time()))
+        self.wait(q)
+        self.assertEqual(q.get(NOW)["primary"]["used_percent"], 42)
+        q = ClaudeQuota(read_login=lambda: ("tok", 1000, None), fetch=lambda t: self.fail("过期不该查"),
+                        enabled=True, read_cached=lambda now: (cached, time.time() - 86400))
+        self.wait(q)
+        self.assertEqual(q.get(NOW)["primary"]["used_percent"], 42)
+        q = ClaudeQuota(read_login=lambda: ("tok", 1000, None), fetch=lambda t: self.fail("过期不该查"),
+                        enabled=True, read_cached=lambda now: (None, None))
+        self.wait(q)
+        self.assertIsNone(q.get(NOW))
+        self.assertIn("过期", q.get_note())
 
 
 if __name__ == "__main__":

@@ -283,6 +283,18 @@ def quota_window(value):
     return {"used_percent": used, "window_minutes": minutes, "resets_at": iso(reset)}
 
 
+def drop_reset_windows(quota, now):
+    """过了重置时间的窗口是上一轮的旧数：去掉（显示未知），和 Claude、Gemini 一致。"""
+    if quota is None:
+        return None
+    out = dict(quota)
+    for key in ("primary", "secondary"):
+        w = out.get(key)
+        if w and w.get("resets_at") and datetime.fromisoformat(w["resets_at"].replace("Z", "+00:00")) <= now:
+            out[key] = None
+    return out if out.get("primary") or out.get("secondary") else None
+
+
 class CodexData:
     def __init__(self, day):
         self.day = day
@@ -608,7 +620,7 @@ class Collector:
                     tokens += usage[1]
                     cache_read += usage[2]
         codex = agent_snapshot(last_active=last_active, tokens=tokens, cache_read=cache_read,
-                               calls=calls, quota=quota[1] if quota else None, say=say)
+                               calls=calls, quota=drop_reset_windows(quota[1], now) if quota else None, say=say)
         return codex, usage_by_session, active[False], active[True]
 
     def event_data(self, errors):

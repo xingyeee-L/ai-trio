@@ -37,8 +37,9 @@ bash setup.sh
 
 1. 把脚本、看板复制到 `~/ai-workflow`，命令放进 `~/.local/bin`，并把 `~/.local/bin` 加进 `~/.zshrc` 的 PATH。
 2. 把 `~/.claude/CLAUDE.md` 和 `~/.codex/AGENTS.md` 都链接到同一份规则文件。原来已有的文件会先改名备份，不会删掉；想保留自己原来的规则，把它合并进仓库的 `CLAUDE.md` 再运行一次 `setup.sh`。
-3. 编译桌宠，装到 `~/Applications/AI桌宠.app` 并启动。第一次启动会打开开机自启，不想要可以在右键菜单里关掉。
-4. 检查 Claude Code、Codex CLI、Antigravity CLI：已装的跳过，没装的用官方安装脚本装上。
+3. 在 `~/.claude/settings.json` 里加两项（改之前先备份，不动你已有的设置）：每次你发消息时附上一行三家额度给 Claude 看；状态栏显示 Claude 额度。你已经有自己的状态栏的话不替换。
+4. 编译桌宠，装到 `~/Applications/AI桌宠.app` 并启动。第一次启动会打开开机自启，不想要可以在右键菜单里关掉。
+5. 检查 Claude Code、Codex CLI、Antigravity CLI：已装的跳过，没装的用官方安装脚本装上。
 
 装完重开一个终端，依次运行 `claude`、`codex`、`agy`，各登录一次。之后进入任意项目文件夹运行 `claude`，照常提需求就行。想确认装通了，可以跟它说：“用 agy-ask 问一下 Gemini 这个项目是做什么的”。
 
@@ -64,6 +65,16 @@ ai-dash stop     # 停掉看板（桌宠开着时会再把它拉起来）
 
 所有派活都会记一笔，看板上能看到。完整输出在 `~/ai-workflow/logs`。
 
+### 三家额度平衡着用
+
+Claude 最贵也最容易先用完，所以规则让它把读和查交给 Gemini、把和页面无关的代码改动交给 Codex，自己只管页面、视觉和最后的核实。你每次发消息时，Claude 都会看到这样一行：
+
+```
+【三家额度已用】Claude 5小时 72%（1小时30分后重置）、本周 30%；Codex 本周 12%；Gemini 5小时 0%、本周 7%。偏紧：Claude，能派的优先派给 Codex、Gemini。
+```
+
+哪家用过六成算偏紧，Claude 会把活往另外两家挪。
+
 ## 看板
 
 运行 `ai-dash` 打开，地址是 `http://127.0.0.1:8765/`；桌宠开着时会自动把它拉起来。能看到：
@@ -88,7 +99,7 @@ ai-dash stop     # 停掉看板（桌宠开着时会再把它拉起来）
 
 - 看板只在本机 `127.0.0.1` 上开服务，不对外。
 - 看板读的都是本机文件：Claude Code、Codex 的会话记录和派活日志。
-- 显示 Claude 额度时，会从钥匙串读取 Claude Code 的登录凭证，用它向 Anthropic 官方接口查询用量。凭证只在内存里用，不写文件、不打印，请求不跟随跳转。钥匙串里读不到时，会改读 `~/.claude/.credentials.json`。不想要这个功能：在 `~/.zprofile` 里加一行 `export AIDASH_CLAUDE_USAGE=off`，先从右键菜单退出桌宠，再开一个新终端运行 `ai-dash stop`，然后重新打开桌宠或看板。
+- 显示 Claude 额度时，优先用 Claude Code 状态栏传来的数（存在 `~/ai-workflow/state`，只有你自己能读）；没有时从钥匙串读取 Claude Code 的登录凭证，用它向 Anthropic 官方接口查询用量。凭证只在内存里用，不写文件、不打印，请求不跟随跳转。钥匙串里读不到时，会改读 `~/.claude/.credentials.json`。不想要这个功能：在 `~/.zprofile` 里加一行 `export AIDASH_CLAUDE_USAGE=off`，先从右键菜单退出桌宠，再开一个新终端运行 `ai-dash stop`，然后重新打开桌宠或看板。
 - Gemini 额度用 `agy usage` 查询。
 - 派活记录和 Gemini、Codex 的完整输出都在 `~/ai-workflow/logs`，设成只有你自己能读。
 

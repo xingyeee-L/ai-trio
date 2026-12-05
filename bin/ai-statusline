@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""ai-statusline：Claude Code 的状态栏命令。
+
+Claude Code 每次刷新状态栏时把会话信息（含订阅额度 rate_limits）从标准输入传进来。
+这里把额度存到 ~/ai-workflow/state/claude-limits.json（只有自己能读），给看板用；
+再在状态栏上显示一行额度。任何错误都不影响 Claude Code（总是退出 0）。
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+
+
+def cache_path():
+    return os.path.expanduser(os.environ.get("AIDASH_CLAUDE_LIMITS") or "~/ai-workflow/state/claude-limits.json")
+
+
+def windows(limits):
+    out = {}
+    for name in ("five_hour", "seven_day"):
+        w = (limits or {}).get(name)
+        if not isinstance(w, dict):
+            continue
+        used, reset = w.get("used_percentage"), w.get("resets_at")
+        if isinstance(used, (int, float)) and not isinstance(used, bool):
+            out[name] = {"used_percentage": float(used),
+                         "resets_at": reset if isinstance(reset, (int, float)) and not isinstance(reset, bool) else None}
+    return out
+
+
+def save(found):
+    path = cache_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".limits-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:  # mkstemp 建的文件本来就是 0600
+            json.dump({"saved_at": time.time(), **found}, f)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def label(found):
+    parts = []
+    for name, text in (("five_hour", "5小时"), ("seven_day", "本周")):
+        if name in found:
+            parts.append(f"{text} {round(found[name]['used_percentage'])}%")
+    return "Claude 额度已用 " + " · ".join(parts) if parts else ""
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return
+    if not isinstance(data, dict):
+        return
+    found = windows(data.get("rate_limits"))
+    if found:
+        try:
+            save(found)
+        except OSError:
+            pass
+    model = ((data.get("model") or {}).get("display_name")) or ""
+    print("  ".join(x for x in (model, label(found)) if x))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)

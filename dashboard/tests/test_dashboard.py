@@ -163,7 +163,8 @@ class CollectorTests(FixtureTest):
                          ("work", 1, "Codex 桌面版在干活"))
         self.assertEqual(codex["quota"], {
             "plan": "plus",
-            "primary": {"used_percent": 3.0, "window_minutes": 300, "resets_at": "2026-12-03T00:00:00.000Z"},
+            # 5 小时窗口在 00:00 已重置，那是上一轮的旧数：显示未知，不再冒充当前用量
+            "primary": None,
             "secondary": {"used_percent": 4.0, "window_minutes": 10080, "resets_at": "2026-12-08T00:00:00.000Z"},
         })
         run = next(run for run in snapshot["feed"] if run["run_id"] == "codex-ok")

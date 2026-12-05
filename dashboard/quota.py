@@ -220,18 +220,56 @@ def fetch_claude_usage(token):
         return resp.read().decode("utf-8")
 
 
+def read_statusline_limits(now, path=None):
+    """读 ai-statusline 存下的 Claude 额度（Claude Code 状态栏每次刷新时写）。读不到返回 (None, None)。"""
+    path = path or os.path.expanduser(os.environ.get("AIDASH_CLAUDE_LIMITS") or "~/ai-workflow/state/claude-limits.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        saved = float(data["saved_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    quota = {"plan": None, "primary": None, "secondary": None}
+    for name, key, minutes in (("five_hour", "primary", 300), ("seven_day", "secondary", 10080)):
+        w = data.get(name)
+        if not isinstance(w, dict):
+            continue
+        reset = w.get("resets_at")
+        try:
+            reset = datetime.fromtimestamp(float(reset), UTC) if reset is not None else None
+        except (TypeError, ValueError, OverflowError, OSError):
+            reset = None
+        quota[key] = _window(w.get("used_percentage"), minutes, reset, now)
+    return (quota if quota["primary"] or quota["secondary"] else None), saved
+
+
 class ClaudeQuota(CachedQuota):
     """用 Claude Code 的订阅登录查 Claude.ai 额度。只读登录，不刷新令牌（刷新由 Claude Code 自己做）。"""
 
-    def __init__(self, read_login=read_claude_login, fetch=fetch_claude_usage, enabled=None):
+    fresh = 600  # 状态栏 10 分钟内写过的数，直接用
+
+    def __init__(self, read_login=read_claude_login, fetch=fetch_claude_usage, enabled=None,
+                 read_cached=read_statusline_limits):
         super().__init__()
-        self.read_login, self.fetch_usage = read_login, fetch
+        self.read_login, self.fetch_usage, self.read_cached = read_login, fetch, read_cached
         self.on = (os.environ.get("AIDASH_CLAUDE_USAGE", "on") != "off") if enabled is None else enabled
 
     def enabled(self):
         return self.on
 
     def fetch(self):
+        cached, saved = self.read_cached(datetime.now(UTC))
+        if cached is not None and time.time() - saved <= self.fresh:
+            return cached, None
+        try:
+            return self.fetch_api()
+        except LoginInvalid:
+            # 只用桌面版时，终端的登录不会续期；用状态栏存下的数顶上
+            if cached is not None:
+                return cached, None
+            raise
+
+    def fetch_api(self):
         login = self.read_login()
         if login is None:
             raise LoginInvalid("终端里的 Claude Code 没登录订阅")

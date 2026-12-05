@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""ai-quota：打一行三家的额度，给 Claude Code 在每次发消息时看（UserPromptSubmit 钩子）。
+
+从本机看板取数；看板没在跑就顺手在后台拉起来，这次先报“读不到”。
+任何错误都只影响这一行，绝不挡住消息本身（总是退出 0）。
+"""
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+NAMES = (("claude", "Claude"), ("codex", "Codex"), ("gemini", "Gemini"))
+TIGHT = 60  # 任一额度用到这个比例，算“偏紧”
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+def fmt_reset(iso, now):
+    try:
+        t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return ""
+    mins = int((t - now).total_seconds() // 60)
+    if mins < 0:
+        return ""
+    return f"（{mins // 60}小时{mins % 60}分后重置）" if mins >= 60 else f"（{mins}分后重置）"
+
+
+def pct(window):
+    v = (window or {}).get("used_percent")
+    return None if v is None else round(float(v))
+
+
+def window_label(window, default):
+    minutes = window.get("window_minutes")
+    if type(minutes) is not int or minutes <= 0:
+        return default
+    if minutes == 10080:
+        return "本周"
+    if minutes > 1440 and minutes % 1440 == 0:
+        return f"{minutes // 1440}天"
+    hours, remainder = divmod(minutes, 60)
+    if hours:
+        return f"{hours}小时" + (f"{remainder}分" if remainder else "")
+    return f"{minutes}分钟"
+
+
+def line(snapshot, now=None):
+    now = now or datetime.now(timezone.utc)
+    parts, tight, roomy = [], [], []
+    for key, label in NAMES:
+        agent = (snapshot.get("agents") or {}).get(key) or {}
+        quota = agent.get("quota") or {}
+        primary = quota.get("primary") or {}
+        secondary = quota.get("secondary") or {}
+        primary_pct, secondary_pct = pct(primary), pct(secondary)
+        if primary_pct is None and secondary_pct is None:
+            parts.append(f"{label} 读不到（{agent.get('quota_note') or '没有数据'}）")
+            continue
+        bits = []
+        if primary_pct is not None:
+            reset = fmt_reset(primary.get("resets_at"), now)
+            bits.append(f"{window_label(primary, '5小时')} {primary_pct}%{reset}")
+        if secondary_pct is not None:
+            bits.append(f"{window_label(secondary, '本周')} {secondary_pct}%")
+        parts.append(f"{label} " + "、".join(bits))
+        worst = max(v for v in (primary_pct, secondary_pct) if v is not None)
+        (tight if worst >= TIGHT else roomy).append(label)
+    text = "【三家额度已用】" + "；".join(parts) + "。"
+    if tight:
+        text += f"偏紧：{'、'.join(tight)}"
+        text += f"，能派的优先派给 {'、'.join(roomy)}。" if roomy else "。"
+    return text
+
+
+def main():
+    port = os.environ.get("AIDASH_PORT", "")
+    # 只认规范写法（不带前导零），和 ai-dash 拼出的进程命令行一致
+    if not (port.isascii() and port.isdecimal() and port == str(int(port)) and 1 <= int(port) <= 65535):
+        port = "8765"
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open(f"http://127.0.0.1:{port}/api/snapshot", timeout=2) as r:
+            snapshot = json.load(r)
+        agents = snapshot.get("agents")
+        if not (isinstance(agents, dict) and {"claude", "codex", "gemini"} <= set(agents)):
+            print("【三家额度】看板端口上不是看板，暂时读不到。")
+            return
+    except Exception:
+        dash = os.path.expanduser("~/ai-workflow/bin/ai-dash")
+        try:
+            subprocess.Popen([dash, "start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ, AIDASH_PORT=port))
+        except OSError:
+            pass
+        print("【三家额度】看板没在运行，暂时读不到（已在后台启动看板）。")
+        return
+    try:
+        print(line(snapshot))
+    except Exception:
+        print("【三家额度】看板数据读不懂，暂时不知道。")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)
