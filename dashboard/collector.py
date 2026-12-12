@@ -14,7 +14,7 @@ from quota import ClaudeQuota, GeminiQuota
 
 
 UTC = timezone.utc
-ROLES = {"gemini": ("plan", "copy"), "codex": ("code", "resume", "review")}
+ROLES = {"gemini": ("plan", "copy", "read"), "codex": ("code", "resume", "review")}
 
 
 def timestamp(value):
@@ -619,8 +619,11 @@ class Collector:
                 if used_today:
                     tokens += usage[1]
                     cache_read += usage[2]
+        current = drop_reset_windows(quota[1], now) if quota else None
         codex = agent_snapshot(last_active=last_active, tokens=tokens, cache_read=cache_read,
-                               calls=calls, quota=drop_reset_windows(quota[1], now) if quota else None, say=say)
+                               calls=calls, quota=current, say=say)
+        if current is None:  # 额度只记在 Codex 自己的会话里，最近没用或已过重置时间就没有当前数
+            codex["quota_note"] = "最近没用过或额度已重置，下次用 Codex 后更新"
         return codex, usage_by_session, active[False], active[True]
 
     def event_data(self, errors):
@@ -737,6 +740,8 @@ class Collector:
         if claude["quota"] is None:
             claude["quota_note"] = self.claude_quota.get_note()
         gemini = agent_snapshot(quota=self.gemini_quota.get(now))
+        if gemini["quota"] is None:
+            gemini["quota_note"] = self.gemini_quota.get_note()
         codex, usage, desktop_running, exec_running = self.codex_sessions(now, day, errors)
         agents = {"claude": claude, "gemini": gemini, "codex": codex}
         feed = self.dispatches(now, day, errors, gemini, codex, usage, desktop_running, exec_running)

@@ -13,8 +13,8 @@
 | 角色 | 谁 | 做什么 |
 |---|---|---|
 | 总指挥 | Claude（Claude Code） | 理解需求、拆任务、写前端和小改动、核实结果、向你汇报 |
-| 顾问 | Gemini（Antigravity CLI） | 大方案独立出一份供对比；帮忙改界面文案。只读，不改文件 |
-| 工程师 | Codex（Codex CLI） | 写接口已定好的成块代码；合并前做只读审查 |
+| 顾问 | Gemini（Antigravity CLI） | 读代码和资料交摘要；大方案独立出一份供对比；帮忙改界面文案。只读，不改文件 |
+| 工程师 | Codex（Codex CLI） | 写和页面无关的代码、修问题；合并前做只读审查 |
 
 分工规则写在 [`CLAUDE.md`](CLAUDE.md) 里。这是作者自己的规则，你可以直接改成你的习惯。
 
@@ -48,12 +48,16 @@ bash setup.sh
 派活命令一般不用手动敲，Claude 会按规则自己调用。想手动用时：
 
 ```bash
+agy-ask --read <目录> "要弄清什么"               # 请 Gemini 读代码、日志、文档，交回摘要
 agy-ask <目录> "任务"                            # 请 Gemini 独立出一份方案
 agy-ask --copy <目录> "任务"                     # 请 Gemini 当文案顾问
-codex-worker <git目录> "任务"                    # 派代码活给 Codex（目录要是 git 仓库）
+codex-worker <git目录> "任务"                    # 派成块代码给 Codex（目录要是 git 仓库）
+codex-worker --small <git目录> "任务"            # 派修问题、小改动给 Codex
 codex-worker --review <git目录> "范围"           # 请 Codex 只审查、不修改
 codex-worker --resume <会话ID> <git目录> "追加"  # 接着上次的会话（ID 在上次输出末尾）
 ```
+
+模型按活的轻重自动选：Gemini 读和查用快的模型，出方案、改文案用强的；Codex 小改动思考浅一档，成块代码深一档，审查最深。Antigravity 里也能选 Claude 模型，用的是它那边单独的一份额度，不占 Claude 订阅，Claude 额度紧时规则会让 Claude 这样借力。想自己指定，设环境变量 `AGY_ASK_MODEL`（可选的模型用 `agy models` 查）或 `CODEX_WORKER_MODEL`、`CODEX_WORKER_EFFORT`。
 
 看板命令：
 

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -178,6 +179,82 @@ class QuotaTest(unittest.TestCase):
         self.assertIsNone(q.get(NOW))
 
 
+class StaleQuotaTests(unittest.TestCase):
+    def test_failing_refresh_keeps_old_value_only_for_a_while(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "agy"
+            now = datetime.now(UTC)
+            fake.write_text("#!/bin/sh\ncat <<'X'\n" + json.dumps(agy_payload(now)) + "\nX\n")
+            fake.chmod(0o755)
+            g = GeminiQuota(command=str(fake))
+            g.fetched = time.monotonic()  # 只用下面手动的 refresh()，不让 get() 在后台另起一次
+            g.refresh()
+            self.assertIsNotNone(g.get(now))
+            # 之后 agy 坏了：一阵子内还显示上次的数，并写一行日志
+            fake.write_text("#!/bin/sh\necho oops >&2\nexit 3\n")
+            with unittest.mock.patch("sys.stderr") as err:
+                g.refresh()
+                g.refresh()
+            self.assertEqual(sum("取数失败" in str(c) for c in err.write.call_args_list), 1)
+            self.assertIn("退出码 3", g.last_error)
+            self.assertIsNotNone(g.get(now))
+            self.assertEqual(g.get_note(), "最近读不到新数")
+            # 太久没取到新数：不再挂着旧数
+            g.ok_at -= g.stale + 1
+            self.assertIsNone(g.get(now))
+            # 恢复后重新显示
+            fake.write_text("#!/bin/sh\ncat <<'X'\n" + json.dumps(agy_payload(now)) + "\nX\n")
+            g.refresh()
+            self.assertIsNotNone(g.get(now))
+            self.assertIsNone(g.last_error)
+
+
+class RefreshFailureTests(unittest.TestCase):
+    def quota(self, results):
+        q = ClaudeQuota(read_login=lambda: None, enabled=True, read_cached=lambda now: (None, None))
+        q.fetched = time.monotonic()
+        q.fetch = lambda: results.pop(0)
+        return q
+
+    def test_returned_failures_are_logged_when_reason_changes(self):
+        q = self.quota([(None, "查询失败（429）"), (None, "查询失败（429）"), (None, "查询失败（503）")])
+        with unittest.mock.patch("sys.stderr") as err:
+            for _ in range(3):
+                q.refresh()
+        lines = [str(c) for c in err.write.call_args_list if "取数失败" in str(c)]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("503", lines[1])
+
+    def test_statusline_numbers_age_from_when_they_were_saved(self):
+        cached = {"plan": None, "primary": {"used_percent": 42.0, "window_minutes": 300,
+                                            "resets_at": "2099-01-01T00:00:00.000Z"}, "secondary": None}
+        saved = time.time() - 899
+        q = ClaudeQuota(read_login=lambda: ("tok", 1000, None), enabled=True, read_cached=lambda now: (cached, saved))
+        q.fetched = time.monotonic()
+        q.refresh()
+        self.assertEqual(q.get(NOW)["primary"]["used_percent"], 42)
+        self.assertEqual(q.ok_at, saved)
+        # 之后接口一直报错：从保存那刻算满 15 分钟就不再显示
+        q.fetch = lambda: (None, "查询失败（503）")
+        q.refresh()
+        q.ok_at -= 2
+        self.assertIsNone(q.get(NOW))
+
+    def test_busy_is_cleared_even_if_logging_fails(self):
+        q = self.quota([(None, "查询失败（429）")])
+        q.busy = True
+        with unittest.mock.patch("sys.stderr") as err:
+            err.write.side_effect = OSError("disk full")
+            q.refresh()
+        self.assertFalse(q.busy)
+        q2 = self.quota([])
+        q2.busy = True
+        q2.fetch = lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            q2.refresh()
+        self.assertFalse(q2.busy)
+
+
 class StatuslineLimitsTests(unittest.TestCase):
     def write(self, d, saved, five=None, week=None):
         path = Path(d) / "limits.json"
@@ -216,10 +293,17 @@ class StatuslineLimitsTests(unittest.TestCase):
                         enabled=True, read_cached=lambda now: (cached, time.time()))
         self.wait(q)
         self.assertEqual(q.get(NOW)["primary"]["used_percent"], 42)
+        # 登录过期时，状态栏 15 分钟内存的数还能顶上
+        q = ClaudeQuota(read_login=lambda: ("tok", 1000, None), fetch=lambda t: self.fail("过期不该查"),
+                        enabled=True, read_cached=lambda now: (cached, time.time() - 700))
+        self.wait(q)
+        self.assertEqual(q.get(NOW)["primary"]["used_percent"], 42)
+        # 一天前存的就太旧了：不显示，说明登录过期
         q = ClaudeQuota(read_login=lambda: ("tok", 1000, None), fetch=lambda t: self.fail("过期不该查"),
                         enabled=True, read_cached=lambda now: (cached, time.time() - 86400))
         self.wait(q)
-        self.assertEqual(q.get(NOW)["primary"]["used_percent"], 42)
+        self.assertIsNone(q.get(NOW))
+        self.assertIn("过期", q.get_note())
         q = ClaudeQuota(read_login=lambda: ("tok", 1000, None), fetch=lambda t: self.fail("过期不该查"),
                         enabled=True, read_cached=lambda now: (None, None))
         self.wait(q)

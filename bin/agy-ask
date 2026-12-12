@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # agy-ask：让 Claude 调用 Gemini（Antigravity CLI）当顾问。只读，不改任何文件。
 # 用法：
+#   agy-ask --read <目录> "任务"   读和查：读代码、日志、文档，交回摘要（用快的模型）
 #   agy-ask <目录> "任务"          独立出一份方案（大方案、架构、规划）
 #   agy-ask --copy <目录> "任务"   当文案和交互顾问，改界面文字、脚本、文案
-# 可选环境变量：AGY_ASK_MODEL（指定模型）、AGY_ASK_TIMEOUT（默认 15m）
+# 可选环境变量：AGY_ASK_MODEL（指定模型，盖过下面的默认）、AGY_ASK_TIMEOUT（默认 15m）
 set -euo pipefail
 
-usage() { echo '用法：agy-ask [--copy] <目录> "任务"' >&2; exit 2; }
+# 按活的轻重选模型：读和查用快的，出方案、改文案用强的
+QUICK_MODEL="gemini-4-carbon-low"
+DEEP_MODEL="gemini-4-neon-high"
+
+usage() { echo '用法：agy-ask [--read|--copy] <目录> "任务"' >&2; exit 2; }
 
 role="plan"
-if [[ "${1:-}" == "--copy" ]]; then role="copy"; shift; fi
+case "${1:-}" in
+  --copy) role="copy"; shift ;;
+  --read) role="read"; shift ;;
+esac
 [[ $# -eq 2 ]] || usage
 dir="$1"; task="$2"
 [[ -d "$dir" ]] || { echo "目录不存在：$dir" >&2; exit 1; }
@@ -20,6 +28,11 @@ if [[ "$role" == "plan" ]]; then
 规则：
 - 方案按这个顺序写：结论（一句话）→ 推荐做法 → 关键取舍和风险 → 你没把握、需要核实的地方。
 - 凡是推测、没有在文件里亲眼看到的，在那一句前面标“推测：”；说到代码或文件里的事实时写上文件名和位置，方便核实。'
+elif [[ "$role" == "read" ]]; then
+  rules='你是一位调查员，替别人把文件读完、查清楚，交回一份摘要，让对方不用自己通读。
+规则：
+- 按这个顺序写：结论（直接回答问的问题）→ 依据（每条写文件名和行号，或日志里的原话片段）→ 没查清、需要对方核实的地方。
+- 只写查到的事实，推测的那一句前面标“推测：”；不要出方案、不要改写，除非任务要求。'
 else
   rules='你是一位文案和交互顾问，负责把文字改得像人话、让使用者一看就懂。
 规则：
@@ -60,7 +73,8 @@ plain = view + ["pwd","git status","git log","git diff","git show","git ls-files
 print(json.dumps({"permissions":{"allow":[f"command({c})" for c in plain]+[f"command({c} *)" for c in view]}}))
 ')"
 args=(-p "$prompt" --mode plan --sandbox --settings "$readonly_cmds" --print-timeout "${AGY_ASK_TIMEOUT:-15m}")
-[[ -n "${AGY_ASK_MODEL:-}" ]] && args+=(--model "$AGY_ASK_MODEL")
+model="$DEEP_MODEL"; [[ "$role" == "read" ]] && model="$QUICK_MODEL"
+args+=(--model "${AGY_ASK_MODEL:-$model}")
 # 结构化输出才带用量；回答文字由 ai-event 还原，屏幕上看到的和以前一样
 args+=(--output-format json)
 

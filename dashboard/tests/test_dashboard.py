@@ -170,6 +170,15 @@ class CollectorTests(FixtureTest):
         run = next(run for run in snapshot["feed"] if run["run_id"] == "codex-ok")
         self.assertEqual(run["tokens"], 92)
 
+    def test_codex_quota_fully_reset_says_why(self):
+        self.copy_sources()
+        codex = self.collector().snapshot(NOW)["agents"]["codex"]
+        self.assertIsNone(codex["quota_note"])
+        later = datetime(2026, 12, 8, 0, 0, 1, tzinfo=timezone.utc)
+        codex = self.collector().snapshot(later)["agents"]["codex"]
+        self.assertIsNone(codex["quota"])
+        self.assertIn("下次用 Codex 后更新", codex["quota_note"])
+
     def test_codex_work_expires_or_ends_when_task_complete_is_appended(self):
         self.copy_sources()
         path = self.codex / "2026/12/03/rollout-desktop.jsonl"

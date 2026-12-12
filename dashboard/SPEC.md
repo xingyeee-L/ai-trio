@@ -26,7 +26,7 @@
 {"ts":"2026-12-03T00:21:13.456Z","event":"end","run_id":"20261203002001-12345","agent":"gemini","pid":12345,"exit_code":0,"duration_ms":72333,"usage":{"input_tokens":14798,"output_tokens":748,"cache_read_tokens":9982}}
 ```
 
-- `agent`：`gemini` 或 `codex`。`role`：gemini 为 `plan`/`copy`，codex 为 `code`/`resume`/`review`（`review` 是只审查不修改）。
+- `agent`：`gemini` 或 `codex`。`role`：gemini 为 `plan`/`copy`/`read`（`read` 是读和查、交摘要），codex 为 `code`/`resume`/`review`（`review` 是只审查不修改）。
 - codex 的 end 事件里 `usage` 为 null，另带 `"codex_session":"<会话ID>"`（可能为 null）。
 - 只有 start、没有 end：若 `pid` 进程还活着 → 运行中；进程不在了 → 中断（`interrupted`）。判断进程是否存活的函数要能在测试里替换。
 - 坏行（不是 JSON、缺字段）跳过，计入 `errors`，不能让整个服务出错。
@@ -44,15 +44,16 @@
 - 只读今天和昨天目录里的文件，同样增量读取。
 - `type=="session_meta"`：`payload.id` 是会话 ID，`payload.originator`（`codex_exec` 是派活脚本跑的，其他是桌面版等）。
 - `type=="event_msg"` 且 `payload.type=="task_started"` / `"task_complete"`：一轮活的开始和结束。
-- `type=="event_msg"` 且 `payload.type=="token_count"`：`payload.info.total_token_usage` 是**该会话累计**用量（`input_tokens`、`cached_input_tokens`、`output_tokens`、`total_tokens`），取该会话最后一条；`payload.rate_limits.primary/secondary` 有 `used_percent`、`window_minutes`、`resets_at`（Unix 秒），`plan_type`。额度取所有会话里时间最新的一条；已过 `resets_at` 的窗口是上一轮的旧数，置为 null（显示未知）。`info` 可能为 null。
+- `type=="event_msg"` 且 `payload.type=="token_count"`：`payload.info.total_token_usage` 是**该会话累计**用量（`input_tokens`、`cached_input_tokens`、`output_tokens`、`total_tokens`），取该会话最后一条；`payload.rate_limits.primary/secondary` 有 `used_percent`、`window_minutes`、`resets_at`（Unix 秒），`plan_type`。额度取所有会话里时间最新的一条；已过 `resets_at` 的窗口是上一轮的旧数，置为 null（显示未知）；两个窗口都没有时 quota 为 null，`quota_note` 写“最近没用过或额度已重置，下次用 Codex 后更新”。`info` 可能为 null。
 
 ### Gemini 额度（quota.py）
 - 后台线程每 120 秒跑一次 `agy usage --json`，取 `command.data.groups` 里名字以 Gemini 开头的组；`buckets[].remaining_fraction` 换成已用百分比，`window` 含 week 的记为 secondary（10080 分钟），否则 primary（300 分钟），`reset_time` 早于 2000 年视为无。取数只读缓存，不卡看板；`AIDASH_AGY` 可指定命令，设为空则关闭。
 ### Claude 额度（quota.py · ClaudeQuota）
-- 先看 `~/ai-workflow/state/claude-limits.json`（`ai-statusline` 在 Claude Code 每次刷新状态栏时写，`AIDASH_CLAUDE_LIMITS` 可改路径）：10 分钟内写过就直接用；下面的接口查不了（登录过期等）时，旧一点的也用，已过重置时间的窗口不用。
+- 先看 `~/ai-workflow/state/claude-limits.json`（`ai-statusline` 在 Claude Code 每次刷新状态栏时写，`AIDASH_CLAUDE_LIMITS` 可改路径）：10 分钟内写过就直接用；下面的接口查不了（登录过期等）时，15 分钟内写过的也用，更旧的不用；已过重置时间的窗口不用。
 - 后台每 120 秒：从钥匙串 `Claude Code-credentials`（找不到再读 `~/.claude/.credentials.json`）取 `claudeAiOauth.accessToken / expiresAt / subscriptionType`，GET `https://api.anthropic.com/api/oauth/usage`（头 `anthropic-beta: oauth-2025-04-20`）。`five_hour.utilization` → primary，`seven_day.utilization` → secondary。
-- 只读不刷新令牌；令牌过期、没登录、401/403 且状态栏也没存过数时 quota 为 null，原因写进 `quota_note` 给页面显示。令牌只在内存里，不写日志和文件。`AIDASH_CLAUDE_USAGE=off` 关闭。
+- 只读不刷新令牌；令牌过期、没登录、401/403 且状态栏 15 分钟内没存过数时 quota 为 null，原因写进 `quota_note` 给页面显示。令牌只在内存里，不写日志和文件。`AIDASH_CLAUDE_USAGE=off` 关闭。
 - 每个 agent 都有 `quota_note` 字段，默认 null。
+- Claude、Gemini 额度在后台定时取；取数失败时还显示上次的数，但超过 15 分钟没取到新数就不再显示（quota 为 null，`quota_note` 说明原因），失败原因（异常、接口报错、登录失效）只在变化时往看板日志写一行；写日志失败也不影响下次重试。
 
 ## 用量口径（三家统一）
 

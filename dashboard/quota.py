@@ -8,6 +8,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -89,12 +90,15 @@ class CachedQuota:
     """后台定时取额度，看板取数时直接拿缓存，不会卡住。子类实现 fetch()，返回 (额度或 None, 说明或 None)。"""
 
     interval = 120
+    stale = 900  # 这么久没取到新数，旧数就不再显示（免得一直挂着过时的数）
 
     def __init__(self):
         self.lock = threading.Lock()
         self.value = None
         self.note = None
         self.fetched = 0.0
+        self.ok_at = None  # 上次取数成功的时间（墙上时间，电脑睡眠也算在内）
+        self.last_error = None
         self.busy = False
 
     def enabled(self):
@@ -103,21 +107,49 @@ class CachedQuota:
     def fetch(self):
         raise NotImplementedError
 
+    def get_note(self):
+        with self.lock:
+            return self.note
+
     def refresh(self):
         clear = False
+        value = note = None
         try:
-            value, note = self.fetch()
-        except LoginInvalid as exc:
-            value, note, clear = None, str(exc), True
-        except Exception:
-            value, note = None, None
-        with self.lock:
+            try:
+                result = self.fetch()  # (额度, 说明) 或 (额度, 说明, 这份数据的时间)
+                value, note = result[:2]
+                data_at = result[2] if len(result) > 2 else time.time()
+            except LoginInvalid as exc:
+                note, clear = str(exc), True
+            except Exception as exc:
+                note = "最近读不到新数"
+                self.log_failure(f"{type(exc).__name__}: {str(exc)[:200]}")
+            else:
+                if value is None:
+                    self.log_failure(note or "没取到额度")
             if clear:
-                self.value = None
-            if value is not None:
-                self.value = value
-            self.note = note
-            self.busy = False
+                self.log_failure(note)
+            elif value is not None:
+                self.last_error = None
+            with self.lock:
+                if clear:
+                    self.value = None
+                if value is not None:
+                    self.value, self.ok_at = value, data_at  # 按数据本身的时间算新旧
+                self.note = note
+        finally:
+            with self.lock:
+                self.busy = False  # 不管中间出了什么错，都要允许下次重试
+
+    def log_failure(self, error):
+        """失败原因变了才往看板日志写一行，免得刷屏；写日志本身失败也不影响取数。"""
+        if error == self.last_error:
+            return
+        self.last_error = error
+        try:
+            print(f"[额度] {type(self).__name__} 取数失败：{error}", file=sys.stderr, flush=True)
+        except Exception:
+            pass
 
     def get(self, now):
         if not self.enabled():
@@ -135,7 +167,7 @@ class CachedQuota:
             value = self.value
         if due:
             threading.Thread(target=self.refresh, daemon=True).start()
-        if value is None:
+        if value is None or (self.ok_at is not None and time.time() - self.ok_at > self.stale):
             return None
         # 用缓存时也要按当前时间判断窗口是否已重置
         quota = {"plan": value["plan"],
@@ -163,9 +195,12 @@ class GeminiQuota(CachedQuota):
         return bool(self.command) and os.path.exists(self.command)
 
     def fetch(self):
-        out = subprocess.run([self.command, "usage", "--json"], capture_output=True,
-                             text=True, timeout=30).stdout
-        return parse_agy_usage(out, datetime.now(UTC)), None
+        run = subprocess.run([self.command, "usage", "--json"], capture_output=True,
+                             text=True, timeout=30)
+        quota = parse_agy_usage(run.stdout, datetime.now(UTC)) if run.stdout.strip() else None
+        if quota is None:
+            raise RuntimeError(f"agy usage 没给出额度（退出码 {run.returncode}）")
+        return quota, None
 
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -260,13 +295,13 @@ class ClaudeQuota(CachedQuota):
     def fetch(self):
         cached, saved = self.read_cached(datetime.now(UTC))
         if cached is not None and time.time() - saved <= self.fresh:
-            return cached, None
+            return cached, None, saved
         try:
             return self.fetch_api()
         except LoginInvalid:
-            # 只用桌面版时，终端的登录不会续期；用状态栏存下的数顶上
-            if cached is not None:
-                return cached, None
+            # 只用桌面版时，终端的登录不会续期；用状态栏存下的数顶上，但太旧的不算
+            if cached is not None and time.time() - saved <= self.stale:
+                return cached, None, saved
             raise
 
     def fetch_api(self):
@@ -286,7 +321,3 @@ class ClaudeQuota(CachedQuota):
             return None, "暂时连不上 Claude 查额度"
         value = parse_claude_usage(raw, datetime.now(UTC), plan)
         return value, None if value else "没查到额度数据"
-
-    def get_note(self):
-        with self.lock:
-            return self.note

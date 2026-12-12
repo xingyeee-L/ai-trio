@@ -2,21 +2,25 @@
 # codex-worker：让 Claude 把独立的编码任务派给 Codex（GPT）。
 # 只能改指定工作树里的文件；不装依赖、不提交、不推送（这些由 Claude 做）。
 # 用法：
-#   codex-worker <工作树> "任务"
-#   codex-worker --review <工作树> "审查范围和要求"     只审查不修改
-#   codex-worker [--review] --resume <会话ID> <工作树> "追加指令"
-# 可选环境变量：CODEX_WORKER_MODEL（指定模型）、CODEX_WORKER_EFFORT（推理深度，默认 high）
+#   codex-worker <工作树> "任务"                        成块代码（思考深度 high）
+#   codex-worker --small <工作树> "任务"                修问题、几十行的小改动（medium）
+#   codex-worker --review <工作树> "审查范围和要求"     只审查不修改（xhigh）
+#   codex-worker [--small|--review] --resume <会话ID> <工作树> "追加指令"
+# 可选环境变量：CODEX_WORKER_MODEL（指定模型）、CODEX_WORKER_EFFORT（思考深度，盖过上面的默认）
 set -euo pipefail
 
 usage() {
-  echo '用法：codex-worker <工作树> "任务"' >&2
+  echo '用法：codex-worker [--small] <工作树> "任务"' >&2
   echo '      codex-worker --review <工作树> "审查范围和要求"' >&2
-  echo '      codex-worker [--review] --resume <会话ID> <工作树> "追加指令"' >&2
+  echo '      codex-worker [--small|--review] --resume <会话ID> <工作树> "追加指令"' >&2
   exit 2
 }
 
-mode="code"
-if [[ "${1:-}" == "--review" ]]; then mode="review"; shift; fi
+mode="code"; effort="high"
+case "${1:-}" in
+  --review) mode="review"; effort="xhigh"; shift ;;
+  --small) effort="medium"; shift ;;
+esac
 session=""
 if [[ "${1:-}" == "--resume" ]]; then
   [[ $# -eq 4 ]] || usage
@@ -62,7 +66,7 @@ log="$log_dir/codex-${run_id}.log"
 # 完整输出里可能有代码和隐私，只让自己能读
 (umask 077; : > "$log")
 
-common=(-c 'sandbox_mode="workspace-write"' -c "model_reasoning_effort=\"${CODEX_WORKER_EFFORT:-high}\"")
+common=(-c 'sandbox_mode="workspace-write"' -c "model_reasoning_effort=\"${CODEX_WORKER_EFFORT:-$effort}\"")
 [[ -n "${CODEX_WORKER_MODEL:-}" ]] && common+=(-m "$CODEX_WORKER_MODEL")
 
 # 事件文件路径在切换目录前定成绝对路径，开始和结束才会写进同一个文件
@@ -107,7 +111,7 @@ fi
 found="$(grep -m1 -oiE 'session id: *[0-9a-f-]{8,}' "$log" | sed -E 's/.*: *//' || true)"
 [[ -n "$found" ]] && sid="$found"
 echo "" >&2
-flag=""; [[ "$mode" == "review" ]] && flag="--review "
+flag=""; [[ "$mode" == "review" ]] && flag="--review "; [[ "$effort" == "medium" ]] && flag="--small "
 [[ -n "$sid" ]] && echo "（会话ID：${sid}，追加指令用：codex-worker ${flag}--resume $sid \"$dir\" \"...\"）" >&2
 if (( tee_rc != 0 )); then echo "（记录没能存进日志：${log}）" >&2; else echo "（完整记录：${log}）" >&2; fi
 exit $rc

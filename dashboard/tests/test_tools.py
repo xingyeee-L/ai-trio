@@ -97,7 +97,7 @@ def log_modes(home):
 class AgyAskScriptTests(unittest.TestCase):
     """用假的 agy 跑真的 agy-ask：重试条件和两次用量合计。"""
 
-    def run_script(self, outputs):
+    def run_script(self, outputs, flags=(), env_extra=None):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             bindir = d / "bin"; bindir.mkdir()
@@ -108,17 +108,20 @@ class AgyAskScriptTests(unittest.TestCase):
             fake = bindir / "agy"
             fake.write_text(f"""#!/bin/bash
 n=$(cat {calls} 2>/dev/null || echo 0); echo $((n+1)) > {calls}
+printf '%s\n' "$@" > {d}/args
 cat {replies}/$n
 """)
             fake.chmod(0o755)
             (bindir / "ai-event").symlink_to(SCRIPT)
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", HOME=str(d),
-                       AIDASH_EVENTS=str(d / "events.jsonl"))
+                       AIDASH_EVENTS=str(d / "events.jsonl"), **(env_extra or {}))
+            env.pop("AGY_ASK_MODEL", None) if not env_extra else None
             import subprocess
-            r = subprocess.run(["bash", str(SCRIPT.parent / "agy-ask"), str(d), "测试任务"],
+            r = subprocess.run(["bash", str(SCRIPT.parent / "agy-ask"), *flags, str(d), "测试任务"],
                                env=env, capture_output=True, text=True, timeout=60)
             events = [json.loads(l) for l in (d / "events.jsonl").read_text().splitlines()]
             self.log_modes = log_modes(d)
+            self.args = (d / "args").read_text().splitlines()
             return r, int(calls.read_text()), events
 
     def test_blocked_command_retries_once_and_sums_usage(self):
@@ -140,6 +143,30 @@ cat {replies}/$n
         r, calls, events = self.run_script([blocked, blocked])
         self.assertEqual((r.returncode, calls), (1, 1))
         self.assertEqual(events[-1]["exit_code"], 1)
+
+
+class AgyAskModelTests(unittest.TestCase):
+    """读和查用快的模型，出方案和改文案用强的；AGY_ASK_MODEL 能盖过默认。"""
+    OK = {"status": "SUCCESS", "response": "答案", "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+    def model(self, flags=(), env_extra=None):
+        t = AgyAskScriptTests()
+        r, _, events = t.run_script([self.OK], flags, env_extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return t.args[t.args.index("--model") + 1], events[0]["role"], t.args[t.args.index("-p") + 1]
+
+    def test_model_follows_role(self):
+        import re
+        text = (SCRIPT.parent / "agy-ask").read_text(encoding="utf-8")
+        quick = re.search(r'QUICK_MODEL="([^"]+)"', text).group(1)
+        deep = re.search(r'DEEP_MODEL="([^"]+)"', text).group(1)
+        self.assertNotEqual(quick, deep)
+        model, role, prompt = self.model(["--read"])
+        self.assertEqual((model, role), (quick, "read"))
+        self.assertIn("调查员", prompt)
+        self.assertEqual(self.model()[:2], (deep, "plan"))
+        self.assertEqual(self.model(["--copy"])[:2], (deep, "copy"))
+        self.assertEqual(self.model(["--read"], {"AGY_ASK_MODEL": "x-model"})[0], "x-model")
 
 
 class AgyAskPromptTests(unittest.TestCase):
@@ -173,6 +200,7 @@ class CodexWorkerScriptTests(unittest.TestCase):
             fake.write_text(f"""#!/bin/bash
 for a in "$@"; do last="$a"; done
 printf '%s' "$last" > {prompt}
+printf '%s\n' "$@" > {d}/args
 {"echo changed >> a.txt" if touch else ":"}
 echo "session id: 0123abcd-0000-0000-0000-000000000000"
 """)
@@ -180,10 +208,12 @@ echo "session id: 0123abcd-0000-0000-0000-000000000000"
             (bindir / "ai-event").symlink_to(SCRIPT)
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", HOME=str(d),
                        AIDASH_EVENTS=str(d / "events.jsonl"))
+            env.pop("CODEX_WORKER_EFFORT", None)
             r = subprocess.run(["bash", str(SCRIPT.parent / "codex-worker"), *args(repo), "看一下改动"],
                                env=env, capture_output=True, text=True, timeout=60)
             events = [json.loads(l) for l in (d / "events.jsonl").read_text().splitlines()]
             self.log_modes = log_modes(d)
+            self.effort = next(a for a in (d / "args").read_text().splitlines() if a.startswith("model_reasoning_effort="))
             return r, prompt.read_text(), events
 
     def test_review_mode_uses_review_rules_and_is_recorded_as_review(self):
@@ -216,6 +246,24 @@ echo "session id: 0123abcd-0000-0000-0000-000000000000"
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("你是执行工程师", prompt)
         self.assertEqual(events[0]["role"], "code")
+
+
+class CodexWorkerEffortTests(unittest.TestCase):
+    """小改动用 medium，成块代码用 high，审查用 xhigh；续接时保持同一档。"""
+
+    def effort(self, args):
+        t = CodexWorkerScriptTests()
+        r, _, events = t.run_script(args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.last_stderr = r.stderr
+        return t.effort.split("=", 1)[1].strip('"'), events[0]["role"]
+
+    def test_effort_follows_task_size(self):
+        self.assertEqual(self.effort(lambda repo: ["--small", str(repo)]), ("medium", "code"))
+        self.assertIn("codex-worker --small --resume", self.last_stderr)
+        self.assertEqual(self.effort(lambda repo: [str(repo)]), ("high", "code"))
+        self.assertEqual(self.effort(lambda repo: ["--review", str(repo)]), ("xhigh", "review"))
+        self.assertEqual(self.effort(lambda repo: ["--small", "--resume", "0123abcd", str(repo)]), ("medium", "resume"))
 
 
 class ShellScriptStyleTests(unittest.TestCase):
