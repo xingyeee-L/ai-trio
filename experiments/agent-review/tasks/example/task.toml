@@ -1,0 +1,9 @@
+repo = "./fixture-repo"
+base_commit = "fixture-base"
+prompt = '''
+Fix calculator.add so that it returns the sum of its two arguments.
+Keep the public calculator.add interface unchanged.
+'''
+setup = ["python3 -m venv --without-pip .venv"]
+test_cmd = ".venv/bin/python -m unittest discover -s hidden_tests"
+timeout = 15

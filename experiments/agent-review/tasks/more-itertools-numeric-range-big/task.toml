@@ -1,0 +1,24 @@
+# Upstream fix: more-itertools commit c629214, October 2026.
+# Hidden test: the upstream tests/test_more.py from the fix commit (MIT, see UPSTREAM_LICENSE).
+repo = "https://github.com/more-itertools/more-itertools.git"
+base_commit = "08dca284ba5446a026afdc34067b658f9da989eb"
+prompt = '''
+numeric_range breaks for ranges longer than sys.maxsize.
+
+    >>> from more_itertools import numeric_range
+    >>> numeric_range(0, 10**30) == numeric_range(0, 10**30)
+    OverflowError: cannot fit 'int' into an index-sized integer
+    >>> hash(numeric_range(0, 10**30))
+    OverflowError: cannot fit 'int' into an index-sized integer
+
+Equality and hashing of numeric_range should behave like the built-in range
+for these values (built-in range(0, 10**30) compares and hashes fine), so such
+ranges can be compared and used as dict keys. len() itself may keep raising
+OverflowError, as it does for the built-in range.
+'''
+setup = [
+    "python3 -m venv .venv",
+    ".venv/bin/python -m pip install -q -e . pytest",
+]
+test_cmd = "cp hidden_tests/test_more.py tests/test_more.py && .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_more.py"
+timeout = 900

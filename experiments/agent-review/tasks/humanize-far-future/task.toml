@@ -1,0 +1,27 @@
+# Upstream fix: python-humanize/humanize#479 (commit 318888d), November 2026.
+# Hidden test: the upstream tests/test_time.py from the fix commit (MIT, see UPSTREAM_LICENSE).
+repo = "https://github.com/python-humanize/humanize.git"
+base_commit = "d16e6352c9785c5ab86de0133222bd22e89b0db2"
+prompt = '''
+naturaltime() and precisedelta() crash on values far in the future.
+
+    >>> import datetime as dt, humanize
+    >>> humanize.naturaltime(dt.datetime(9999, 12, 31))
+    OverflowError: date value out of range
+
+The same happens with a large negative timedelta, for example
+humanize.naturaltime(dt.timedelta(days=-800_000)) or
+humanize.precisedelta(dt.timedelta(days=-800_000)).
+
+Expected: these return a humanized string ("... years from now" for naturaltime)
+like other large values do, instead of raising. Existing behaviour for other
+inputs must not change.
+'''
+setup = [
+    "python3 -m venv .venv",
+    "SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 .venv/bin/python -m pip install -q -e . 'pytest>=9' freezegun",
+]
+# test_date_and_delta calls the private _date_and_delta helper directly.
+# The task scores behavior and does not require preserving that private implementation.
+test_cmd = "cp hidden_tests/test_time.py tests/test_time.py && .venv/bin/python -m pytest -q -p no:cacheprovider --deselect tests/test_time.py::test_date_and_delta tests/test_time.py"
+timeout = 900

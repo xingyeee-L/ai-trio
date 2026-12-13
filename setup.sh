@@ -140,6 +140,21 @@ except BaseException:
 print("  ✓ Claude Code 每次收到消息会看到三家额度；状态栏显示 Claude 额度")
 PY
 
+# 个人技能（personal/ 下每个带 SKILL.md 的文件夹，不对外发布）：链接给 Claude Code 和 Codex，
+# 链接到仓库原件，技能学习时改的就是原件
+for skill in "$SRC"/personal/*/; do
+  [[ -f "$skill/SKILL.md" ]] || continue
+  name="$(basename "$skill")"
+  for dir in "$HOME/.claude/skills" "$HOME/.codex/skills"; do
+    mkdir -p "$dir"
+    target="$dir/$name"
+    if [[ -e "$target" && ! -L "$target" ]]; then
+      mv "$target" "$(backup_name "$target")" || { warn "$target 备份失败，没有替换它"; continue; }
+    fi
+    ln -sfn "${skill%/}" "$target" && ok "技能 $name → $target"
+  done
+done
+
 # 3. 确保 ~/.local/bin 在命令路径里
 say "3/4 检查命令路径"
 if ! grep -qs 'HOME/.local/bin' "$HOME/.zshrc"; then

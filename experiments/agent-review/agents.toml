@@ -1,0 +1,26 @@
+[codex]
+edit = ["codex", "-a", "never", "exec", "--json", "--ephemeral", "-s", "workspace-write", "-"]
+review = ["codex", "-a", "never", "exec", "--json", "--ephemeral", "-s", "read-only", "-"]
+usage = "codex_jsonl"
+
+[codex.env]
+CODEX_HOME = "{clean_codex_home}"
+
+[claude]
+edit = [
+    "claude", "-p", "--output-format", "json", "--permission-prompts", "none",
+    "--setting-sources=project", "--no-session-persistence",
+    "--permission-mode", "acceptEdits", "--allowedTools=Edit,Write,Bash",
+]
+review = [
+    "claude", "-p", "--output-format", "json", "--permission-prompts", "none",
+    "--setting-sources=project", "--no-session-persistence",
+    "--restricted", "--permission-mode", "plan", "--strict-mcp-config",
+    "--disable-slash-commands", "--tools=Read,Glob,Grep",
+]
+usage = "claude_json"
+
+[fake]
+edit = ["{python}", "{tool_dir}/tests/fake_agent.py", "edit"]
+review = ["{python}", "{tool_dir}/tests/fake_agent.py", "review"]
+usage = "text"

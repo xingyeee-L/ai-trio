@@ -1,3 +1,13 @@
+# ai-trio
+
+**English summary.** ai-trio is a small set of rules and shell scripts that lets Claude Code delegate work to two other coding agents on macOS: Gemini (via the Antigravity CLI) reads code and drafts plans, and Codex writes self-contained code and does read-only reviews before anything is merged. Claude stays the single point of contact and verifies the results itself. Every hand-off is logged, and a local dashboard (plus an optional pixel-art desktop pet) shows what each agent is doing and how much quota it has used.
+
+The rest of this README is in Chinese. The setup is personal and macOS-only.
+
+**Experiment: when is a second coding agent worth it?** [`experiments/agent-review/`](experiments/agent-review/) is a standalone harness that does not depend on the rest of ai-trio. It runs real maintenance tasks from open-source Python projects in two ways, one agent alone, or the same agent plus a read-only reviewer and one revision pass. Each run is scored with acceptance tests that the agents never see. It records whether the hidden tests pass, how long the run took, what it cost, and how often an agent said "done" when the tests disagreed. It uses only the Python standard library and git, and it can wrap any command-line agent.
+
+---
+
 # 三 AI 协作工作流
 
 在 Mac 上的 Claude Code 里让 Claude、Gemini、Codex 分工合作：Claude 当总指挥，Gemini 当顾问，Codex 当工程师。平时照常只和 Claude 说话，它会按 `CLAUDE.md` 里的规则找 Gemini 出方案或改文案、把成块代码派给 Codex 在后台写，做完自己核实再汇报。
@@ -38,8 +48,9 @@ bash setup.sh
 1. 把脚本、看板复制到 `~/ai-workflow`，命令放进 `~/.local/bin`，并把 `~/.local/bin` 加进 `~/.zshrc` 的 PATH。
 2. 把 `~/.claude/CLAUDE.md` 和 `~/.codex/AGENTS.md` 都链接到同一份规则文件。原来已有的文件会先改名备份，不会删掉；想保留自己原来的规则，把它合并进仓库的 `CLAUDE.md` 再运行一次 `setup.sh`。
 3. 在 `~/.claude/settings.json` 里加两项（改之前先备份，不动你已有的设置）：每次你发消息时附上一行三家额度给 Claude 看；状态栏显示 Claude 额度。你已经有自己的状态栏的话不替换。
-4. 编译桌宠，装到 `~/Applications/AI桌宠.app` 并启动。第一次启动会打开开机自启，不想要可以在右键菜单里关掉。
-5. 检查 Claude Code、Codex CLI、Antigravity CLI：已装的跳过，没装的用官方安装脚本装上。
+4. 把仓库 `personal/` 下每个带 `SKILL.md` 的文件夹链接成 Claude Code 和 Codex 的技能（`~/.claude/skills`、`~/.codex/skills`）。`personal/` 放个人技能，比如规则里提到的 `my-voice`（照你的说话风格写中文、从你的反馈里学习），不随公开版发布；没有这个文件夹就跳过。
+5. 编译桌宠，装到 `~/Applications/AI桌宠.app` 并启动。第一次启动会打开开机自启，不想要可以在右键菜单里关掉。
+6. 检查 Claude Code、Codex CLI、Antigravity CLI：已装的跳过，没装的用官方安装脚本装上。
 
 装完重开一个终端，依次运行 `claude`、`codex`、`agy`，各登录一次。之后进入任意项目文件夹运行 `claude`，照常提需求就行。想确认装通了，可以跟它说：“用 agy-ask 问一下 Gemini 这个项目是做什么的”。
 
