@@ -47,6 +47,7 @@ class FixtureTest(unittest.TestCase):
         self.codex = directory / "codex"
         self.enterContext(patch.dict(os.environ, {
             "AIDASH_EVENTS": str(self.events),
+            "AIDASH_TODOS": str(self.directory / "todos.json"),
             "AIDASH_CLAUDE_DIR": str(self.claude),
             "AIDASH_CODEX_DIR": str(self.codex),
             "AIDASH_AGY": "",
@@ -338,13 +339,13 @@ class ServerTests(FixtureTest):
             self.addCleanup(self.server.shutdown)
         self.host, self.port = self.server.server_address
 
-    def request(self, path, headers=None):
+    def request(self, path, headers=None, method="GET", body=None):
         if self.socket_pair:
             connection = SocketPairConnection(self.server)
         else:
             connection = http.client.HTTPConnection(self.host, self.port, timeout=4)
         self.addCleanup(connection.close)
-        connection.request("GET", path, headers=headers or {})
+        connection.request(method, path, body=body, headers=headers or {})
         response = connection.getresponse()
         self.addCleanup(response.close)
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
@@ -367,6 +368,26 @@ class ServerTests(FixtureTest):
             self.assertEqual(response.status, 200)
             self.assertEqual(response.getheader("Content-Type"), "text/css")
             self.assertEqual(response.read(), (FIXTURES / "static/example.css").read_bytes())
+
+    def test_todos_read_and_change_only_with_the_custom_header(self):
+        with self.request("/api/todos") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.load(response)["items"], [])
+        body = json.dumps({"action": "add", "text": "写周报"}).encode()
+        ok = {"X-AI-Trio": "1", "Content-Type": "application/json"}
+        # 普通网页能发的表单请求（没有自定义头、不是 JSON）一律拒绝
+        for headers in ({"Content-Type": "application/json"}, {"X-AI-Trio": "1", "Content-Type": "text/plain"},
+                        {**ok, "Host": "evil.example"}):
+            with self.subTest(headers=headers), self.request("/api/todos", headers, "POST", body) as response:
+                self.assertIn(response.status, (403, 415))
+        with self.request("/api/todos", ok, "POST", body) as response:
+            self.assertEqual(response.status, 200)
+            items = json.load(response)["items"]
+        self.assertEqual([(i["text"], i["done"], i["source"]) for i in items], [("写周报", False, "me")])
+        with self.request("/api/todos", ok, "POST", json.dumps({"action": "toggle", "id": "nope"}).encode()) as response:
+            self.assertEqual(response.status, 404)
+        with self.request("/api/todos", ok, "POST", json.dumps({"action": "add", "text": "  "}).encode()) as response:
+            self.assertEqual(response.status, 400)
 
     def test_other_host_names_are_refused(self):
         # 外部网站把自己的域名解析到 127.0.0.1（DNS 重绑定）时读不到数据

@@ -43,6 +43,36 @@ enum Render {
             host.layoutSubtreeIfNeeded()
             save(host, to: out.appendingPathComponent("\(name).png"), background: true)
         }
+        // 待办看板：TODO_JSON 指向一份 /api/todos 的数据时，把小人和挂在桌板下的看板拼在一起画，
+        // 看两者之间有没有缝（展开、收起各一张；桌宠颜色固定，深浅色只换背景）
+        if let path = ProcessInfo.processInfo.environment["TODO_JSON"],
+           let raw = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           let todo = try? JSONDecoder().decode(TodoView.self, from: raw) {
+            let tm = TodoModel()
+            tm.persist = false
+            tm.data = todo
+            tm.pu = pet.pu
+            tm.width = pet.deskRect.width
+            for expanded in [true, false] {
+                tm.expanded = expanded
+                let card = NSHostingView(rootView: TodoCard(m: tm))
+                let ch = card.fittingSize.height
+                let d = pet.deskRect
+                let width = max(pet.bounds.width, tm.width)
+                let comp = NSView(frame: NSRect(x: 0, y: 0, width: width, height: d.maxY + ch))
+                let petCopy = pet
+                petCopy.frame.origin = NSPoint(x: (width - pet.bounds.width) / 2, y: ch - (pet.bounds.height - d.maxY))
+                card.frame = NSRect(x: petCopy.frame.minX + d.midX - tm.width / 2, y: 0, width: tm.width, height: ch)
+                comp.addSubview(petCopy)
+                comp.addSubview(card)
+                for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                    comp.appearance = NSAppearance(named: look)
+                    comp.layoutSubtreeIfNeeded()
+                    save(comp, to: out.appendingPathComponent("todo-\(expanded ? "open" : "closed")-\(name).png"), background: true)
+                }
+                petCopy.removeFromSuperview()
+            }
+        }
         exit(0)
     }
 

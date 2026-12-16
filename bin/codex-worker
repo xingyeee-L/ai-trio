@@ -53,6 +53,10 @@ else
 - 最后用中文汇报，按这个顺序：改了哪些文件、各改了什么 → 测试结果 → 没做完或没把握的地方。'
 fi
 
+# 两种模式共用：Codex 自己开浏览器截图时会弄崩、甚至退出用户正在用的 Chrome 和 Python 程序
+rules="${rules}
+- 不启动、不退出、不操控任何浏览器（包括 Chrome 的无界面模式和 Playwright）和带界面的桌面程序，也不借别的软件自带的 Python 或网页内核（比如 Anki）去渲染页面或截图。要看页面效果的，在汇报里写明“没有亲眼看页面”，由派活方核对。"
+
 prompt="${rules}
 
 任务：
@@ -67,6 +71,8 @@ log="$log_dir/codex-${run_id}.log"
 (umask 077; : > "$log")
 
 common=(-c 'sandbox_mode="workspace-write"' -c "model_reasoning_effort=\"${CODEX_WORKER_EFFORT:-$effort}\"")
+# 派活时关掉浏览器和电脑控制插件：它们会退出用户正开着的 Chrome。只对这次派活生效，不动 Codex 自己的设置
+for p in browser chrome computer-use unified-computer-use; do common+=(-c "plugins.${p}@openai-bundled.enabled=false"); done
 [[ -n "${CODEX_WORKER_MODEL:-}" ]] && common+=(-m "$CODEX_WORKER_MODEL")
 
 # 事件文件路径在切换目录前定成绝对路径，开始和结束才会写进同一个文件

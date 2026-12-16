@@ -120,3 +120,11 @@
 3. 事件：start+end 正常；只有 start 且进程活着 → running；进程不在 → interrupted；坏行跳过并记入 errors。
 4. “今天”的边界：昨天的数据不计入今天的用量。
 5. 服务：`/api/snapshot` 返回合法 JSON；`/../` 路径被拒绝；SSE 首条消息能读到。
+
+## 待办清单（/api/todos）
+
+- `GET /api/todos`：`{"items": [{id, text, done, source: "me"|"ai", project, created, done_at}], "projects": [{key, name, cwd, agents, last, last_active, summary}], "planning", "plan_error", "plan_at"}`。
+- `POST /api/todos`：只收 `Content-Type: application/json` 且带 `X-AI-Trio: 1` 的请求（别的网页发不出来），body 为 `{"action": "add", "text", "project"?}`、`toggle`/`delete`（带 `id`）、`clear_done`、`plan`。成功返回同 GET；参数不对 400，任务不存在 404。
+- 数据存 `~/ai-workflow/state/todos.json`（`AIDASH_TODOS` 可改），0600；文件坏了改名留着（`.bad-时间`），不覆盖。
+- 最近项目：最近 7 天的 Claude Code 会话（标题、最后一句需求、所在目录，时间取记录里最后一条对话的时间，不取文件修改时间）和派活记录（按目录归并），临时目录里的不算，最多 6 个。
+- AI 规划：后台用 `agy`（默认 `gemini-4-carbon-low`，`AIDASH_PLAN_MODEL` 可改）在空的临时目录里只读运行，每个项目回一句进展和最多 3 条任务；已有的同名任务不重复加。失败原因放在 `plan_error`。

@@ -19,7 +19,7 @@ say "1/4 复制工作流文件到 $WF"
 mkdir -p "$WF/bin" "$WF/logs" "$WF/dashboard" "$BIN" "$HOME/.claude"
 TOOLS=(agy-ask codex-worker ai-event ai-dash ai-quota ai-statusline)
 for t in "${TOOLS[@]}"; do cp "$SRC/bin/$t" "$WF/bin/$t"; chmod +x "$WF/bin/$t"; done
-cp "$SRC/dashboard/index.html" "$SRC/dashboard/server.py" "$SRC/dashboard/collector.py" "$SRC/dashboard/quota.py" "$WF/dashboard/"
+cp "$SRC/dashboard/index.html" "$SRC/dashboard/server.py" "$SRC/dashboard/collector.py" "$SRC/dashboard/quota.py" "$SRC/dashboard/todos.py" "$WF/dashboard/"
 mkdir -p "$WF/dashboard/sprites" && cp "$SRC/dashboard/sprites/"*.png "$WF/dashboard/sprites/"
 # 桌宠：用系统自带的 Swift 编译，装到 ~/Applications/AI桌宠.app（没有 Swift 就跳过，网页看板照常可用）
 if command -v swiftc >/dev/null 2>&1; then

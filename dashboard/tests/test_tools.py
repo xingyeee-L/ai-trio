@@ -214,6 +214,7 @@ echo "session id: 0123abcd-0000-0000-0000-000000000000"
             events = [json.loads(l) for l in (d / "events.jsonl").read_text().splitlines()]
             self.log_modes = log_modes(d)
             self.effort = next(a for a in (d / "args").read_text().splitlines() if a.startswith("model_reasoning_effort="))
+            self.args = (d / "args").read_text().splitlines()
             return r, prompt.read_text(), events
 
     def test_review_mode_uses_review_rules_and_is_recorded_as_review(self):
@@ -248,6 +249,26 @@ echo "session id: 0123abcd-0000-0000-0000-000000000000"
         self.assertEqual(events[0]["role"], "code")
 
 
+class CodexWorkerKeepsHandsOffAppsTests(unittest.TestCase):
+    """Codex 自己开浏览器截图、用电脑控制插件，会弄崩或退出用户正开着的 Chrome 和 Python 程序。"""
+
+    def test_every_mode_disables_browser_plugins_and_forbids_launching_apps(self):
+        plugins = ["browser", "chrome", "computer-use", "unified-computer-use"]
+        for args in (lambda repo: [str(repo)], lambda repo: ["--small", str(repo)],
+                     lambda repo: ["--review", str(repo)], lambda repo: ["--resume", "0123abcd", str(repo)],
+                     lambda repo: ["--small", "--resume", "0123abcd", str(repo)],
+                     lambda repo: ["--review", "--resume", "0123abcd", str(repo)]):
+            t = CodexWorkerScriptTests()
+            r, prompt, _ = t.run_script(args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for p in plugins:
+                i = t.args.index(f"plugins.{p}@openai-bundled.enabled=false")
+                self.assertEqual(t.args[i - 1], "-c")
+            a = args(Path("."))
+            if "--resume" not in a or "--review" in a:
+                self.assertIn("不启动、不退出、不操控任何浏览器", prompt)
+
+
 class CodexWorkerEffortTests(unittest.TestCase):
     """小改动用 medium，成块代码用 high，审查用 xhigh；续接时保持同一档。"""
 
@@ -264,6 +285,17 @@ class CodexWorkerEffortTests(unittest.TestCase):
         self.assertEqual(self.effort(lambda repo: [str(repo)]), ("high", "code"))
         self.assertEqual(self.effort(lambda repo: ["--review", str(repo)]), ("xhigh", "review"))
         self.assertEqual(self.effort(lambda repo: ["--small", "--resume", "0123abcd", str(repo)]), ("medium", "resume"))
+
+
+class SetupCopiesEverythingTests(unittest.TestCase):
+    def test_every_dashboard_module_is_installed(self):
+        """看板新加的 .py 文件没写进 setup.sh 的复制清单，装好后看板会起不来。"""
+        import re
+        root = SCRIPT.parent.parent
+        line = next(l for l in (root / "setup.sh").read_text(encoding="utf-8").splitlines() if '"$WF/dashboard/"' in l)
+        copied = set(re.findall(r'\$SRC/dashboard/([\w.]+)"', line))
+        needed = {p.name for p in (root / "dashboard").glob("*.py")} | {"index.html"}
+        self.assertEqual(needed - copied, set())
 
 
 class ShellScriptStyleTests(unittest.TestCase):

@@ -88,9 +88,11 @@ final class PetView: NSView, NSViewToolTipOwner {
     /// 头顶留给气泡的高度：够三个两行气泡上下错开
     private var bubbleH: CGFloat {
         let lineH = ceil(bubbleFont.ascender - bubbleFont.descender + bubbleFont.leading)
-        return 3 * (lineH * 2 + 12 + 5) + 12
+        return 3 * (lineH * 2.4 + 12 + 5) + 12
     }
-    private var bubbleFont: NSFont { .systemFont(ofSize: min(15, max(11, (11 + 2 * scale).rounded())), weight: .semibold) }
+    private var bubbleFont: NSFont { .systemFont(ofSize: min(18, max(13, (12 + 4 * scale).rounded())), weight: .semibold) }
+    /// 窗口顶边到小人头顶的距离（这一段只有气泡，平时是透明的）
+    var spriteTop: CGFloat { bubbleH }
     /// 叠加物（标记、桌子、跳动幅度）的像素格大小，随大小档位变化，至少 2pt
     var pu: CGFloat { max(2, (4 * scale).rounded()) }
     private var maxH: CGFloat { (Who.allCases.compactMap { sprites[$0] }.map { CGFloat($0.h) }.max() ?? 0) * scale }
@@ -118,6 +120,12 @@ final class PetView: NSView, NSViewToolTipOwner {
         return NSRect(x: first.minX - pu * 2, y: bubbleH + maxH - deskH, width: last.maxX - first.minX + pu * 4, height: deskH)
     }
 
+    /// 桌板在屏幕上的位置（待办看板要正好接在它下面）
+    func deskOnScreen() -> NSRect? {
+        guard let win = window, deskRect.width > 0 else { return nil }
+        return win.convertToScreen(convert(deskRect, to: nil))
+    }
+
     func preferredSize() -> NSSize {
         let d = deskRect
         return NSSize(width: max(d.maxX + pu * 3, 200), height: bubbleH + maxH + pu * 2)
@@ -129,9 +137,10 @@ final class PetView: NSView, NSViewToolTipOwner {
         let old = win.frame
         let size = preferredSize()
         var f = NSRect(x: old.midX - size.width / 2, y: old.minY, width: size.width, height: size.height)
-        if let vf = (win.screen ?? NSScreen.main)?.visibleFrame {
-            f.origin.x = min(max(f.minX, vf.minX), vf.maxX - f.width)
-            f.origin.y = min(max(f.minY, vf.minY), vf.maxY - f.height)
+        // 只按看得见的部分收回屏幕：头顶给气泡留的透明区可以伸出菜单栏，桌子下面那条透明边可以伸出底边
+        if let scr = win.screen ?? NSScreen.main {
+            f.origin.x = min(max(f.minX, scr.frame.minX), scr.frame.maxX - f.width)
+            f.origin.y = min(max(f.minY, scr.frame.minY - pu * 2), scr.visibleFrame.maxY + spriteTop - f.height)
         }
         win.setFrame(f, display: true)
         rebuildToolTips()
@@ -326,10 +335,11 @@ final class PetView: NSView, NSViewToolTipOwner {
     private func layoutBox(_ text: String, over r: NSRect) -> NSRect {
         let maxW = min(bounds.width * 0.48, max(132, r.width * 1.5))
         let lineH = ceil(bubbleFont.ascender - bubbleFont.descender + bubbleFont.leading)
-        let fit = (text as NSString).boundingRect(with: NSSize(width: maxW - 20, height: lineH * 2 + 1),
+        // 中文字形比系统字体估出来的行高要高，留两成余量，不然放大字号后第二行会被挤掉
+        let fit = (text as NSString).boundingRect(with: NSSize(width: maxW - 20, height: lineH * 2.4),
                                                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                                                   attributes: textAttrs)
-        let w = min(maxW, ceil(fit.width) + 20), h = min(lineH * 2, ceil(fit.height)) + 12
+        let w = min(maxW, ceil(fit.width) + 20), h = min(lineH * 2.4, ceil(fit.height)) + 12
         var b = NSRect(x: r.midX - w / 2, y: r.minY - 6 - h, width: w, height: h)
         b.origin.x = min(max(3, b.minX), bounds.width - w - 4)
         return b

@@ -10,11 +10,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from collector import Collector
+from todos import TodoStore
 
 
 class DashboardServer(ThreadingHTTPServer):
-    def __init__(self, port=8765, *, collector=None, static_dir=None):
+    def __init__(self, port=8765, *, collector=None, static_dir=None, todos=None):
         self.collector = collector if collector is not None else Collector()
+        self.todos = todos if todos is not None else TodoStore()
         self.static_dir = Path(static_dir or Path(__file__).parent).resolve()
         self.changed = threading.Condition()
         self.stopping = threading.Event()
@@ -93,6 +95,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_bytes(payload, "application/json; charset=utf-8")
             elif path == "/api/stream":
                 self.stream()
+            elif path == "/api/todos":
+                self.send_json(self.server.todos.view())
             else:
                 self.static_file(path)
         except ValueError:
@@ -101,8 +105,48 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # The client can leave while any response is being written.
             self.close_connection = True
 
-    def send_bytes(self, body, content_type):
-        self.send_response(200)
+    def do_POST(self):
+        """待办清单的增删改。只收本机、带自定义头的 JSON：浏览器里别的网站发不出这种请求（要先过跨域预检）。"""
+        try:
+            if not self.host_allowed() or self.headers.get("X-AI-Trio") != "1":
+                self.send_error(403)
+                return
+            if urlsplit(self.path).path != "/api/todos":
+                self.send_error(404)
+                return
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                self.send_error(415)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= 16384:
+                self.send_error(413 if length else 400)
+                return
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("请求格式不对")
+            try:
+                view = self.server.todos.handle(body)
+            except KeyError:
+                self.send_json({"error": "这条任务已经不在了"}, 404)
+                return
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, 400)
+                return
+            except OSError:
+                self.send_json({"error": "待办清单保存失败"}, 500)
+                return
+            self.send_json(view)
+        except ValueError:
+            self.send_error(400)
+        except OSError:
+            self.close_connection = True
+
+    def send_json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_bytes(body, "application/json; charset=utf-8", status)
+
+    def send_bytes(self, body, content_type, status=200):
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

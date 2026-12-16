@@ -4,12 +4,17 @@ import SwiftUI
 /// 不抢焦点的透明悬浮窗
 final class PetPanel: NSPanel {
     override var canBecomeKey: Bool { false }
+    // 不让系统把窗口顶边挡在菜单栏下面：窗口顶上是透明的气泡区，位置由我们自己按看得见的部分来限制
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     override var canBecomeMain: Bool { false }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let feed = Feed()
     let model = PanelModel()
+    let todo = TodoModel()
+    var todoPanel: TodoPanel!
+    var todoHost: NSHostingView<TodoCard>!
     var panel: PetPanel!
     var pet: PetView!
     var status: NSStatusItem!
@@ -44,15 +49,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.setFrameOrigin(initialOrigin())
         panel.ignoresMouseEvents = true
         panel.orderFrontRegardless()
+        setUpTodo()
+        selfShotIfAsked()
 
         pet.onClickAgent = { [weak self] _, rect in self?.showPopover(relativeTo: rect, of: self!.pet) }
         pet.onMenu = { [weak self] e in self?.showMenu(e) }
-        pet.onMoved = { [weak self] in self?.savePosition() }
+        pet.onMoved = { [weak self] in self?.keepVisibleOnScreen(); self?.layoutTodo(); self?.savePosition() }
         pet.onResize = { [weak self] s in self?.applyScale(s) }
 
         model.openFull = { [weak self] in self?.openFull() }
         model.quit = { NSApp.terminate(nil) }
         popover.behavior = .transient
+        popover.appearance = NSAppearance(named: .aqua)  // 面板是固定的纸色，箭头和边框跟着用浅色
         popover.contentViewController = NSHostingController(rootView: PanelView(m: model))
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -115,6 +123,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if panel.ignoresMouseEvents == over { panel.ignoresMouseEvents = !over }
     }
 
+    // MARK: 自查截图
+    /// PET_SELFSHOT=目录 时：等几秒把自己的窗口截下来（截自己的窗口不需要录屏权限），再点开额度面板截一次，然后退出。
+    /// 只给核对真实画面用，平时不会触发。
+    func selfShotIfAsked() {
+        guard let dir = ProcessInfo.processInfo.environment["PET_SELFSHOT"] else { return }
+        let out = URL(fileURLWithPath: dir)
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        func shoot(_ tag: String) {
+            let me = ProcessInfo.processInfo.processIdentifier
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == me {
+                guard let id = w[kCGWindowNumber as String] as? CGWindowID,
+                      let img = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .bestResolution]) else { continue }
+                let rep = NSBitmapImageRep(cgImage: img)
+                try? rep.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("\(tag)-\(id).png"))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            shoot("pet")
+            self.showPopover(relativeTo: self.pet.bounds, of: self.pet)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { shoot("popover"); NSApp.terminate(nil) }
+        }
+    }
+
     // MARK: 面板与菜单
 
     private func showPopover(relativeTo rect: NSRect, of view: NSView) {
@@ -135,6 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "完整面板", action: #selector(openFullAction), keyEquivalent: "").target = self
         menu.addItem(withTitle: hidden ? "显示小人" : "隐藏小人（勿扰）", action: #selector(toggleHidden), keyEquivalent: "").target = self
+        let todoItem = NSMenuItem(title: "待办清单", action: #selector(toggleTodo), keyEquivalent: "")
+        todoItem.target = self
+        todoItem.state = todoWanted ? .on : .off
+        menu.addItem(todoItem)
         // 大小：菜单里一条滑块，拖动时小人实时变大变小
         let sizeItem = NSMenuItem()
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 230, height: 30))
@@ -173,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleHidden() {
         hidden.toggle()
-        if hidden { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+        if hidden { todoPanel.orderOut(nil); panel.orderOut(nil) } else { panel.orderFrontRegardless(); showTodoIfWanted() }
     }
 
     @objc private func sliderMoved(_ slider: NSSlider) { applyScale(CGFloat(slider.doubleValue)) }
@@ -190,12 +226,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard abs(v - pet.scale) > 0.001 else { return }
         pet.scale = v
         defaults.set(Double(v), forKey: "petScale")
+        layoutTodo()
         savePosition()
     }
 
     @objc private func resetPosition() {
         defaults.removeObject(forKey: "x")
         panel.setFrameOrigin(initialOrigin())
+        layoutTodo()
+        savePosition()
+    }
+
+    // MARK: 待办清单：挂在小人下面，跟着一起移动
+
+    private var todoWanted: Bool { defaults.object(forKey: "todoShown") as? Bool ?? true }
+
+    private func setUpTodo() {
+        todoHost = NSHostingView(rootView: TodoCard(m: todo))
+        todoPanel = TodoPanel(contentRect: NSRect(origin: .zero, size: todoHost.fittingSize),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        todoPanel.isOpaque = false
+        todoPanel.backgroundColor = .clear
+        todoPanel.hasShadow = false
+        todoPanel.level = .floating
+        todoPanel.hidesOnDeactivate = false
+        todoPanel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        todoPanel.contentView = todoHost
+        todo.onLayout = { [weak self] in self?.layoutTodo() }
+        todo.start()
+        showTodoIfWanted()
+    }
+
+    private func showTodoIfWanted() {
+        guard todoWanted, !hidden else { return }
+        if todoPanel.parent == nil { panel.addChildWindow(todoPanel, ordered: .above) }
+        layoutTodo()
+        todoPanel.orderFrontRegardless()
+    }
+
+    /// 看板挂在桌板正下方：宽度和桌板一样、顶边贴着桌板底边，不留缝；下面放不下就把小人整体往上挪
+    private func layoutTodo() {
+        guard let todoPanel, todoPanel.parent != nil, let desk = pet.deskOnScreen() else { return }
+        let width = desk.width
+        if todo.pu != pet.pu { todo.pu = pet.pu }
+        if todo.width != width { todo.width = width }
+        todoHost.layoutSubtreeIfNeeded()
+        let size = NSSize(width: width, height: todoHost.fittingSize.height)
+        var f = NSRect(x: desk.midX - width / 2, y: desk.minY - size.height, width: size.width, height: size.height)
+        if keepVisibleOnScreen(todoHeight: size.height), let d = pet.deskOnScreen() {
+            f.origin = NSPoint(x: d.midX - width / 2, y: d.minY - size.height)
+        }
+        todoPanel.setFrame(f, display: true)
+    }
+
+    /// 按看得见的部分把整组收回屏幕：小人的头最高到菜单栏下沿，桌子（或挂着的待办看板）最低到屏幕底边。
+    /// 头顶给气泡留的透明区不算，所以拖动时上下都能贴边。挪动了就返回 true。
+    @discardableResult
+    private func keepVisibleOnScreen(todoHeight: CGFloat? = nil) -> Bool {
+        guard let scr = panel.screen ?? NSScreen.main, let desk = pet.deskOnScreen() else { return false }
+        let top = panel.frame.maxY - pet.spriteTop
+        var bottom = desk.minY
+        if let todoPanel, todoPanel.parent != nil { bottom -= todoHeight ?? todoPanel.frame.height }
+        var dy: CGFloat = 0
+        if top > scr.visibleFrame.maxY { dy = scr.visibleFrame.maxY - top }
+        if bottom + dy < scr.frame.minY { dy = scr.frame.minY - bottom }
+        let dx = min(max(desk.minX, scr.frame.minX), scr.frame.maxX - desk.width) - desk.minX
+        guard dx != 0 || dy != 0 else { return false }
+        panel.setFrameOrigin(NSPoint(x: panel.frame.minX + dx, y: panel.frame.minY + dy))
+        return true
+    }
+
+    @objc private func toggleTodo() {
+        defaults.set(!todoWanted, forKey: "todoShown")
+        if todoWanted { showTodoIfWanted() } else { panel.removeChildWindow(todoPanel); todoPanel.orderOut(nil) }
     }
 
     // MARK: 菜单栏三色小点：休息灰、干活亮色、等你橙、出错红
